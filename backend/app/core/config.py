@@ -1,0 +1,58 @@
+"""AI Hot Radar - 应用配置管理"""
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """应用配置，从环境变量和 .env 文件加载"""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # 应用基础配置
+    APP_NAME: str = "AI Hot Radar"
+    APP_ENV: str = "development"
+    APP_HOST: str = "0.0.0.0"
+    APP_PORT: int = 8000
+    APP_DEBUG: bool = True
+
+    # 数据库
+    DATABASE_URL: str = "sqlite+aiosqlite:///./data/ai_radar.db"
+    DATABASE_ECHO: bool = False
+    DATABASE_POOL_PRE_PING: bool = True
+    DATABASE_BUSY_TIMEOUT_MS: int = 5000
+
+    # 前端地址（CORS）
+    FRONTEND_ORIGIN: str = "http://localhost:3000"
+
+    # OpenRouter AI 模型配置（逻辑角色，不写死模型 ID）
+    OPENROUTER_API_KEY: str = ""
+    AI_FAST_MODEL: str = "google/gemini-2.0-flash-001"
+    AI_ANALYSIS_MODEL: str = "google/gemini-3.5-flash"
+    AI_FALLBACK_MODELS: str = "[]"  # JSON 数组字符串
+
+    # 数据源 API Key
+    TWITTERAPI_IO_API_KEY: str = ""
+
+    # 飞书通知
+    FEISHU_WEBHOOK_URL: str = ""
+
+    # Email 通知
+    EMAIL_HOST: str = ""
+    EMAIL_PORT: int = 587
+    EMAIL_USERNAME: str = ""
+    EMAIL_PASSWORD: str = ""
+
+
+_settings: Settings | None = None
+
+
+def get_settings() -> Settings:
+    """获取全局配置单例"""
+    global _settings
+    if _settings is None:
+        _settings = Settings()
+    return _settings

@@ -1,0 +1,50 @@
+# 环境变量（真实密钥）
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+*.egg/
+dist/
+build/
+
+# Node.js
+node_modules/
+frontend/dist/
+
+# TypeScript 编译产物
+*.tsbuildinfo
+*.d.ts.map
+vite.config.js
+vite.config.d.ts
+
+# 数据库文件
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# 日志和临时文件
+logs/
+tmp/
+temp/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# Claude Code 本地设置（含个人权限配置）
+.claude/settings.local.json
