@@ -95,6 +95,7 @@ async def generate_search_strategy(
             force_regenerate=request.force_regenerate,
             additional_instruction=request.additional_instruction,
         )
+        await service.session.commit()
         return SearchStrategyGenerateResponse(strategy=strategy, generated=generated)
     except Exception as e:
         raise _map_error_to_http(e)
@@ -173,7 +174,9 @@ async def update_search_strategy(
     """基于现有策略内容创建 user_edit 新版本。原策略保持不变。"""
     service = SearchStrategyService(db)
     try:
-        return await service.update_strategy(strategy_id, schema)
+        result = await service.update_strategy(strategy_id, schema)
+        await service.session.commit()
+        return result
     except Exception as e:
         raise _map_error_to_http(e)
 
@@ -192,6 +195,8 @@ async def activate_search_strategy(
     """激活指定策略（幂等）。激活时停用同订阅其他策略。"""
     service = SearchStrategyService(db)
     try:
-        return await service.activate(strategy_id)
+        result = await service.activate(strategy_id)
+        await service.session.commit()
+        return result
     except Exception as e:
         raise _map_error_to_http(e)
