@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.health import router as health_router
+from app.api.subscriptions import router as subscriptions_router
 from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.db.session import dispose_engine
@@ -49,3 +50,4 @@ app.add_middleware(
 
 # 注册路由
 app.include_router(health_router)
+app.include_router(subscriptions_router)

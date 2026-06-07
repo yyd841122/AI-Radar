@@ -184,6 +184,8 @@ npm run build
 - [x] 15 个 ORM 模型（Subscription、SearchStrategy、DataSource、SourceCursor、RawContent、ScanRun、ScanSourceRun、HotspotEvent、HotspotSource、SubscriptionMatch、NotificationRule、NotificationDelivery、Report、ApiUsageLog、SystemSetting）
 - [x] Alembic Migration 配置和初始 Migration
 - [x] 数据库测试（29 个测试用例：引擎、PRAGMA、Migration、唯一约束、分数约束、外键级联、JSON、UTC 时间、安全）
+- [x] Subscription CRUD API（7 个端点：创建、列表、查询、更新、启用、停用、删除）
+- [x] Subscription API 测试（47 个测试用例：创建校验、分页筛选排序、更新、启停、删除、安全）
 
 ## 数据库技术栈
 
@@ -248,9 +250,74 @@ pytest tests/ -v
 - **PostgreSQL 迁移**：ORM 模型和 Migration 兼容 PostgreSQL，修改 `DATABASE_URL` 即可切换
 - **SQLite ALTER 限制**：Alembic 使用 `render_as_batch=True` 处理 SQLite 的 ALTER TABLE 限制
 
+## Subscription API
+
+后端分层架构：Router → Service → Repository → SQLAlchemy AsyncSession。
+
+### API 端点
+
+| 方法 | 路径 | 说明 | 状态码 |
+|------|------|------|--------|
+| POST | `/api/subscriptions` | 创建订阅 | 201 |
+| GET | `/api/subscriptions` | 订阅列表（分页、筛选、排序） | 200 |
+| GET | `/api/subscriptions/{id}` | 查询单条订阅 | 200 / 404 |
+| PATCH | `/api/subscriptions/{id}` | 部分更新订阅 | 200 / 404 |
+| DELETE | `/api/subscriptions/{id}` | 删除订阅 | 204 / 404 |
+| POST | `/api/subscriptions/{id}/enable` | 启用订阅（幂等） | 200 / 404 |
+| POST | `/api/subscriptions/{id}/disable` | 停用订阅（幂等） | 200 / 404 |
+
+### 列表查询参数
+
+| 参数 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `page` | int | 1 | 页码（≥1） |
+| `page_size` | int | 20 | 每页数量（1–100） |
+| `enabled` | bool | - | 按启用状态筛选 |
+| `monitoring_mode` | string | - | 按监控模式筛选 |
+| `search` | string | - | 搜索 name 和 topic |
+| `sort_by` | string | created_at | 排序字段白名单 |
+| `sort_order` | string | desc | asc / desc |
+
+### 创建请求示例
+
+```bash
+curl -X POST http://localhost:8000/api/subscriptions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "AI 热点监控",
+    "topic": "人工智能和大语言模型最新进展",
+    "scan_frequency": "1h",
+    "content_languages": ["en", "zh"],
+    "summary_language": "zh-CN"
+  }'
+```
+
+### 受控扫描频率
+
+`30m` / `1h` / `3h` / `6h` / `24h`
+
+### 字段校验规则
+
+- `name`: 1–120 字符，去除首尾空格
+- `topic`: 1–500 字符，接受中文/英文/Unicode
+- `summary_language`: 不强制中文，支持 `original`、`en`、`zh-CN` 等
+- 数组字段：自动去空项、去首尾空格、去重
+- 评分阈值：0–100 范围
+- `maximum_report_items`: 1–100
+- `delivery_schedule`: JSON 配置，校验 type/times/timezone 结构
+- 扫描频率与通知时间保持分离
+
+### 当前尚未实现
+
+> 注意：Subscription API 当前仅管理订阅规则，以下功能将在后续任务实现。
+
+- SearchStrategy 自动生成
+- 定时扫描调度
+- 数据源接入
+- 通知规则
+
 ## 当前尚未实现
 
-- [ ] 订阅 CRUD
 - [ ] OpenRouter AI 主题理解
 - [ ] 数据源接入（TwitterAPI.io / HN Algolia / RSS）
 - [ ] 原始内容处理和去重
@@ -262,4 +329,4 @@ pytest tests/ -v
 
 ## 下一任务
 
-T004：Subscription CRUD API
+T005：数据源管理（DataSource API 或 TwitterAPI.io 接入）

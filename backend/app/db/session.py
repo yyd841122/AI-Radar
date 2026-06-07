@@ -62,8 +62,9 @@ def get_engine():
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute(f"PRAGMA busy_timeout={settings.DATABASE_BUSY_TIMEOUT_MS}")
-            result = cursor.execute("PRAGMA journal_mode").fetchone()
-            logger.debug("SQLite journal_mode: %s", result[0])
+            cursor.execute("PRAGMA journal_mode")
+            result = cursor.fetchone()
+            logger.debug("SQLite journal_mode: %s", result[0] if result else "unknown")
             cursor.close()
 
         logger.info("Database engine created: %s", _mask_url(database_url))
