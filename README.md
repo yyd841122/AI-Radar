@@ -186,6 +186,9 @@ npm run build
 - [x] 数据库测试（29 个测试用例：引擎、PRAGMA、Migration、唯一约束、分数约束、外键级联、JSON、UTC 时间、安全）
 - [x] Subscription CRUD API（7 个端点：创建、列表、查询、更新、启用、停用、删除）
 - [x] Subscription API 测试（47 个测试用例：创建校验、分页筛选排序、更新、启停、删除、安全）
+- [x] OpenRouter Client（HTTP 请求、重试、fallback、Mock 模式）
+- [x] SearchStrategy CRUD API（6 个端点：生成、历史列表、active、查询、编辑、激活）
+- [x] SearchStrategy 测试（62 个测试用例：Mock 生成、版本管理、查询编辑、结构化校验、安全回归）
 
 ## 数据库技术栈
 
@@ -327,6 +330,48 @@ curl -X POST http://localhost:8000/api/subscriptions \
 - [ ] 飞书 / Email 通知
 - [ ] 报告和通知历史
 
+## SearchStrategy API
+
+通过 OpenRouter AI 将用户订阅主题转换为结构化搜索策略。
+
+### API 端点
+
+| 方法 | 路径 | 说明 | 状态码 |
+|------|------|------|--------|
+| POST | `/api/subscriptions/{id}/search-strategies/generate` | 生成搜索策略 | 201 / 404 / 502 / 503 |
+| GET | `/api/subscriptions/{id}/search-strategies` | 策略历史列表 | 200 |
+| GET | `/api/subscriptions/{id}/search-strategies/active` | 当前 active 策略 | 200 / 404 |
+| GET | `/api/search-strategies/{id}` | 查询指定策略 | 200 / 404 |
+| PATCH | `/api/search-strategies/{id}` | 编辑策略（创建 user_edit 版本） | 200 / 404 / 422 |
+| POST | `/api/search-strategies/{id}/activate` | 激活历史策略（幂等） | 200 / 404 |
+
+### 版本管理
+
+- 每次生成创建新版本，版本号递增
+- 新版本自动成为 active，旧版本停用
+- 同一订阅同一时间只有一个 active 策略
+- 用户编辑基于现有策略创建 `user_edit` 新版本
+- 生成失败时旧 active 策略保持不变
+
+### AI 配置
+
+| 变量 | 说明 | 默认值 |
+|------|------|--------|
+| `OPENROUTER_API_KEY` | OpenRouter API Key | 空（必填） |
+| `OPENROUTER_BASE_URL` | API 基础 URL | `https://openrouter.ai/api/v1` |
+| `AI_FAST_MODEL` | 快速模型角色 | `google/gemini-2.0-flash-001` |
+| `AI_ANALYSIS_MODEL` | 分析模型角色 | `google/gemini-3.5-flash` |
+| `AI_FALLBACK_MODELS` | 备选模型列表 | `[]` |
+| `AI_REQUEST_TIMEOUT_SECONDS` | 请求超时 | `60` |
+| `AI_MAX_RETRIES` | 最大重试次数 | `2` |
+| `AI_MOCK_MODE` | Mock 模式（不访问网络） | `false` |
+| `AI_MAX_PROMPT_CHARS` | 最大 Prompt 字符数 | `8000` |
+| `AI_MAX_RESPONSE_TOKENS` | 最大响应 token | `2000` |
+
+### Mock 模式
+
+设置 `AI_MOCK_MODE=true` 可在不调用 OpenRouter 的情况下测试完整流程。
+
 ## 下一任务
 
-T005：数据源管理（DataSource API 或 TwitterAPI.io 接入）
+T006：数据源管理（DataSource API 或 TwitterAPI.io 接入）

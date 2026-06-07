@@ -30,9 +30,15 @@ class Settings(BaseSettings):
 
     # OpenRouter AI 模型配置（逻辑角色，不写死模型 ID）
     OPENROUTER_API_KEY: str = ""
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
     AI_FAST_MODEL: str = "google/gemini-2.0-flash-001"
     AI_ANALYSIS_MODEL: str = "google/gemini-3.5-flash"
     AI_FALLBACK_MODELS: str = "[]"  # JSON 数组字符串
+    AI_REQUEST_TIMEOUT_SECONDS: int = 60
+    AI_MAX_RETRIES: int = 2
+    AI_MOCK_MODE: bool = False
+    AI_MAX_PROMPT_CHARS: int = 8000
+    AI_MAX_RESPONSE_TOKENS: int = 2000
 
     # 数据源 API Key
     TWITTERAPI_IO_API_KEY: str = ""

@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+import app.models  # noqa: F401 — ensure models registered with Base.metadata before create_all
 from app.db.base import Base
 
 BASE_URL = "http://test"
@@ -43,17 +44,27 @@ async def engine(db_url):
 
 
 @pytest_asyncio.fixture
-async def client(engine):
+async def client(engine, monkeypatch):
     """创建 httpx AsyncClient，使用独立 Session 工厂"""
+
+    test_session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    # 确保模块级 engine/session_factory 指向测试引擎
+    monkeypatch.setattr("app.db.session._engine", engine)
+    monkeypatch.setattr("app.db.session._session_factory", test_session_factory)
 
     from app.db.session import get_db
     from app.main import app
 
-    test_session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-
     async def override_get_db():
         async with test_session_factory() as session:
-            yield session
+            try:
+                yield session
+            except Exception:
+                await session.rollback()
+                raise
+            else:
+                await session.commit()
 
     app.dependency_overrides[get_db] = override_get_db
 
