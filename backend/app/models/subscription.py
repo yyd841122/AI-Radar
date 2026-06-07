@@ -44,6 +44,7 @@ class Subscription(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         "SearchStrategy",
         back_populates="subscription",
         lazy="selectin",
+        cascade="all, delete-orphan",
         passive_deletes=True,
     )
     scan_runs: Mapped[list["ScanRun"]] = relationship(  # noqa: F821
