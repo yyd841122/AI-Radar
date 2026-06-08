@@ -6,7 +6,7 @@
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -261,14 +261,15 @@ class ScanExecutor:
 
             # 查询本次新增的 RawContent ID（用于 EventMerger）
             if inserted > 0:
-                new_external_ids = [item.external_id for item in result.items if item.external_id]
-                if new_external_ids:
-                    stmt = select(RawContent.id).where(
-                        RawContent.source_id == source_info.id,
-                        RawContent.external_id.in_(new_external_ids),
-                    )
-                    rows = await self.session.execute(stmt)
-                    inserted_raw_ids = [row[0] for row in rows.all()]
+                # 使用时间窗口查询新插入的记录，避免 external_id 去重导致查询不到记录
+                # 注意：部分 items 可能因重复而未插入，所以用时间窗口比 external_id 更可靠
+                time_threshold = datetime.now(UTC) - timedelta(minutes=5)
+                stmt = select(RawContent.id).where(
+                    RawContent.source_id == source_info.id,
+                    RawContent.created_at >= time_threshold,
+                )
+                rows = await self.session.execute(stmt)
+                inserted_raw_ids = [row[0] for row in rows.all()]
 
         return FetchPersistResult(
             fetch_result=result,
