@@ -57,14 +57,14 @@ CONFIDENCE_WEIGHT_MULTI_SOURCE = 0.25
 CONFIDENCE_WEIGHT_FIELD_COMPLETENESS = 0.20
 CONFIDENCE_WEIGHT_CROSS_VALIDATION = 0.10
 
-# Source type base scores
+# Source type base scores (keys must match SourceType StrEnum values: lowercase)
 SOURCE_TYPE_SCORE: dict[str, float] = {
-    "BLOG": 70.0,  # RSS/官方博客
-    "NEWS": 65.0,  # 新闻
-    "FORUM": 50.0,  # HN 等论坛讨论
-    "SOCIAL": 35.0,  # Twitter 等社交媒体
-    "CODE": 55.0,  # GitHub 等代码平台
-    "SEARCH": 40.0,  # 搜索引擎
+    "blog": 70.0,  # RSS/官方博客
+    "news": 65.0,  # 新闻
+    "forum": 50.0,  # HN 等论坛讨论
+    "social": 35.0,  # Twitter 等社交媒体
+    "code": 55.0,  # GitHub 等代码平台
+    "search": 40.0,  # 搜索引擎
 }
 
 # 来源数量阶梯

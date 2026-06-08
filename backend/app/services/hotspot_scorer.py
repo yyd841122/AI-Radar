@@ -506,10 +506,10 @@ class HotspotScorer:
                 continue
 
             # 判断来源类型并计算
-            ds_source_type = rc.source_type or "SOCIAL"
-            if ds_source_type == "SOCIAL":
+            ds_source_type = (rc.source_type or "social").lower()
+            if ds_source_type == "social":
                 score = self._score_twitter_engagement(metrics)
-            elif ds_source_type == "FORUM":
+            elif ds_source_type == "forum":
                 score = self._score_hn_engagement(metrics)
             else:
                 score = RSS_BASE_ENGAGEMENT_SCORE
