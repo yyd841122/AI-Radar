@@ -115,16 +115,17 @@ class RawContentRepository:
         self,
         items: list[SourceItem],
         source_id: uuid.UUID,
-    ) -> tuple[int, int]:
-        """批量入库，去重。返回 (新增数, 重复数)。"""
+    ) -> tuple[int, int, list[uuid.UUID]]:
+        """批量入库，去重。返回 (新增数, 重复数, 新增记录ID列表)。"""
         if not items:
-            return 0, 0
+            return 0, 0, []
 
         external_ids = [item.external_id for item in items]
         existing = await self.find_existing_ids(source_id, external_ids)
 
         inserted = 0
         duplicated = 0
+        new_external_ids = []
 
         for item in items:
             if item.external_id in existing:
@@ -135,7 +136,19 @@ class RawContentRepository:
             self.session.add(raw)
             inserted += 1
             existing.add(item.external_id)
+            # 记录新插入的 external_id
+            new_external_ids.append(item.external_id)
 
         await self.session.flush()
 
-        return inserted, duplicated
+        # 精确查询本次插入的记录ID
+        inserted_raw_ids: list[uuid.UUID] = []
+        if new_external_ids:
+            stmt = select(RawContent.id).where(
+                RawContent.source_id == source_id,
+                RawContent.external_id.in_(new_external_ids),
+            )
+            result = await self.session.execute(stmt)
+            inserted_raw_ids = [row[0] for row in result.all()]
+
+        return inserted, duplicated, inserted_raw_ids

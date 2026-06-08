@@ -311,9 +311,10 @@ class TestRawContentInsert:
             content="Content B",
         )
 
-        inserted, dup = await repo.bulk_insert([item_a, item_b], source.id)
+        inserted, dup, inserted_ids = await repo.bulk_insert([item_a, item_b], source.id)
         assert inserted == 2
         assert dup == 0
+        assert len(inserted_ids) == 2
         await db_session.commit()
 
 

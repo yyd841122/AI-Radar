@@ -381,8 +381,9 @@ class TestSingleRawContentCreatesEvent:
 
         source = await _create_source(db_session, "fake_test")
         repo = RawContentRepository(db_session)
-        inserted, _ = await repo.bulk_insert(single_item, source.id)
+        inserted, _, inserted_ids = await repo.bulk_insert(single_item, source.id)
         assert inserted == 1
+        assert len(inserted_ids) == 1
 
         # 查询插入的 RawContent
         stmt = select(RawContent).where(RawContent.source_id == source.id)
@@ -688,8 +689,9 @@ class TestMultipleSubscriptionsCreateSeparateMatches:
             published_at=datetime(2026, 6, 5, 10, 0, 0, tzinfo=UTC),
             is_official=False,
         )
-        inserted, _ = await repo.bulk_insert([item], source.id)
+        inserted, _, inserted_ids = await repo.bulk_insert([item], source.id)
         assert inserted == 1
+        assert len(inserted_ids) == 1
         await db_session.flush()
 
         stmt = select(RawContent).where(RawContent.source_id == source.id)
