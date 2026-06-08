@@ -25,6 +25,7 @@ from app.sources.normalization import (
     validate_utc_datetime,
 )
 from app.sources.registry import clear_registry, get_adapter, list_registered, register_adapter
+from app.sources.rss import RSSAdapter  # noqa: F401 — trigger @register_adapter
 from app.sources.types import (
     CursorInfo,
     FetchRequest,
