@@ -42,6 +42,11 @@ class Settings(BaseSettings):
 
     # 数据源 API Key
     TWITTERAPI_IO_API_KEY: str = ""
+    TWITTERAPI_IO_BASE_URL: str = "https://api.twitterapi.io"
+    TWITTERAPI_IO_TIMEOUT_SECONDS: int = 20
+    TWITTERAPI_IO_MAX_QUERIES: int = 5
+    TWITTERAPI_IO_MAX_REQUESTS_PER_SCAN: int = 10
+    TWITTERAPI_IO_MAX_ITEMS: int = 50
 
     # 飞书通知
     FEISHU_WEBHOOK_URL: str = ""
