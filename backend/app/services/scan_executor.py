@@ -357,12 +357,16 @@ class ScanExecutor:
                 result.events_scored += 1
                 result.matches_scored += 1
 
-            except Exception:
+            except Exception as e:
                 # 单个评分失败不影响其他事件
+                error_code = getattr(e, "code", "unknown")
+                exception_type = type(e).__name__
                 logger.warning(
-                    "Scoring failed for event %s (subscription %s)",
+                    "Scoring failed for event %s (subscription %s): %s - %s",
                     event_id,
                     subscription_id,
+                    exception_type,
+                    error_code,
                 )
                 result.event_score_failed += 1
 

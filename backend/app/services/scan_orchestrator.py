@@ -354,4 +354,7 @@ class ScanOrchestrator:
             inserted_count=total_inserted,
             duplicate_count=total_fetched - total_inserted,
             source_runs=briefs,
+            events_scored=0,
+            event_score_failed=0,
+            matches_scored=0,
         )

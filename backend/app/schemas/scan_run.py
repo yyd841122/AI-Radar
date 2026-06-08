@@ -36,6 +36,9 @@ class ScanRunResponse(BaseModel):
     inserted_count: int = 0
     duplicate_count: int = 0
     source_runs: list[ScanSourceRunBrief] = []
+    events_scored: int = 0
+    event_score_failed: int = 0
+    matches_scored: int = 0
 
     model_config = {"from_attributes": True}
 
