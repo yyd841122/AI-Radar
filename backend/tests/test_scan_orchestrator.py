@@ -546,6 +546,31 @@ class TestTimeWindow:
         assert result2.fetched_count == 0
 
     @pytest.mark.asyncio
+    async def test_data_source_configuration_passed_to_adapter(self, db_session):
+        """14b. DataSource configuration 正确传递到 Adapter"""
+        sub = await _create_subscription(db_session)
+        cfg = {"feed_urls": ["https://example.com/rss"], "official": True}
+        await _create_data_source(
+            db_session,
+            "fake_test",
+            SourceType.SOCIAL,
+            configuration=cfg,
+        )
+        await _create_search_strategy(db_session, sub.id)
+
+        from app.services.scan_orchestrator import ScanOrchestrator
+
+        orchestrator = ScanOrchestrator(db_session)
+        await orchestrator.trigger_scan(sub.id)
+
+        # 验证 SourceInfo 包含 configuration
+        assert len(orchestrator.source_infos) == 1
+        si = orchestrator.source_infos[0]
+        assert si.configuration is not None
+        assert si.configuration["feed_urls"] == ["https://example.com/rss"]
+        assert si.configuration["official"] is True
+
+    @pytest.mark.asyncio
     async def test_manual_time_window_max_span(self, db_session):
         """15. 手动时间窗口上限"""
         sub, source = await _setup_basic_scan_env(db_session)

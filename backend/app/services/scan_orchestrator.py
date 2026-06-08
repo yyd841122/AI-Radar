@@ -172,6 +172,7 @@ class ScanOrchestrator:
                             code=ds.code,
                             name=ds.name,
                             source_type=ds.source_type.value,
+                            configuration=ds.configuration,
                         )
                     )
                 except Exception:
