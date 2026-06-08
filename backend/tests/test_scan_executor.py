@@ -15,7 +15,7 @@ from app.db.init_db import init_test_db
 from app.models.data_source import DataSource
 from app.models.enums import ScanStatus, SourceType
 from app.models.raw_content import RawContent
-from app.models.scan_run import ScanRun, ScanSourceRun
+from app.models.scan_run import ScanSourceRun
 from app.models.source_cursor import SourceCursor
 from app.models.subscription import Subscription
 from app.repositories.raw_content import (
@@ -244,7 +244,7 @@ class TestRawContentInsert:
         sub, source, _ = await _create_test_data(db_session)
         executor = ScanExecutor(db_session)
 
-        await executor.execute(
+        scan_run, event_result = await executor.execute(
             subscription_id=sub.id,
             source_infos=[_source_info(source)],
             search_strategy={"exact_queries": ["test"], "broad_queries": []},
@@ -372,7 +372,7 @@ class TestScanRun:
         sub, source, _ = await _create_test_data(db_session)
         executor = ScanExecutor(db_session)
 
-        run = await executor.execute(
+        run, event_result = await executor.execute(
             subscription_id=sub.id,
             source_infos=[_source_info(source)],
             search_strategy={"exact_queries": ["test"], "broad_queries": []},
@@ -390,7 +390,7 @@ class TestScanRun:
         sub, source_ok, source_fail = await _create_test_data(db_session)
         executor = ScanExecutor(db_session)
 
-        run = await executor.execute(
+        run, _ = await executor.execute(
             subscription_id=sub.id,
             source_infos=[_source_info(source_ok), _source_info(source_fail)],
             search_strategy={"exact_queries": ["test"], "broad_queries": []},
@@ -405,7 +405,7 @@ class TestScanRun:
         sub, _, fail_source = await _create_test_data(db_session)
         executor = ScanExecutor(db_session)
 
-        run = await executor.execute(
+        run, _ = await executor.execute(
             subscription_id=sub.id,
             source_infos=[_source_info(fail_source)],
             search_strategy={"exact_queries": ["test"], "broad_queries": []},
@@ -420,7 +420,7 @@ class TestScanRun:
         sub, source_ok, source_fail = await _create_test_data(db_session)
         executor = ScanExecutor(db_session)
 
-        run = await executor.execute(
+        run, _ = await executor.execute(
             subscription_id=sub.id,
             source_infos=[_source_info(source_ok), _source_info(source_fail)],
             search_strategy={"exact_queries": ["test"], "broad_queries": []},
@@ -506,21 +506,29 @@ class TestMetadataAndSecurity:
         assert raw.raw_metadata is not None
 
     @pytest.mark.asyncio
-    async def test_no_hotspot_events_created(self, db_session):
-        """16. 不创建 HotspotEvent"""
+    async def test_hotspot_events_created(self, db_session):
+        """16. 扫描后创建 HotspotEvent"""
+        from app.models.hotspot_event import HotspotEvent
+
         sub, source, _ = await _create_test_data(db_session)
         executor = ScanExecutor(db_session)
 
-        await executor.execute(
+        run, event_result = await executor.execute(
             subscription_id=sub.id,
             source_infos=[_source_info(source)],
             search_strategy={"exact_queries": ["test"], "broad_queries": []},
         )
 
-        # 验证没有 hotspot_events 表（模型尚不存在，跳过）
-        # 只需确认 ScanRun.events_created == 0
-        stmt = select(ScanRun)
+        # 验证 HotspotEvent 已创建
+        stmt = select(func.count()).select_from(HotspotEvent)
         result = await db_session.execute(stmt)
-        runs = list(result.scalars().all())
-        for run in runs:
-            assert run.events_created == 0
+        event_count = result.scalar()
+        assert event_count > 0
+
+        # 验证 ScanRun.events_created 已更新
+        assert run.events_created > 0
+
+        # 验证事件统计结果
+        assert event_result.events_created > 0
+        assert event_result.sources_linked > 0
+        assert event_result.subscription_matches_created > 0

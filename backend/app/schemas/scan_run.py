@@ -65,3 +65,8 @@ class ScanTriggerResponse(BaseModel):
     inserted_count: int = 0
     duplicate_count: int = 0
     source_runs: list[ScanSourceRunBrief] = []
+    events_created: int = 0
+    events_merged: int = 0
+    event_merge_failed: int = 0
+    sources_linked: int = 0
+    subscription_matches_created: int = 0

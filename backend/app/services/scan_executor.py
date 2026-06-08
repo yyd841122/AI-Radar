@@ -1,24 +1,57 @@
 """AI Hot Radar - Scan Executor
 
-统一扫描执行器：协调 Adapter fetch → RawContent 入库 → SourceCursor 更新 → ScanRun 状态记录。
+统一扫描执行器：协调 Adapter fetch → RawContent 入库 → EventMerger → SourceCursor 更新 → ScanRun 状态记录。
 """
 
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.enums import ScanStatus, TriggerType
+from app.models.raw_content import RawContent
 from app.models.scan_run import ScanRun
 from app.repositories.raw_content import RawContentRepository
 from app.repositories.scan_run import ScanRunRepository
 from app.repositories.source_cursor import SourceCursorRepository
+from app.services.event_merger import EventMerger
 from app.sources.registry import get_adapter
 from app.sources.types import CursorInfo, FetchRequest, FetchResult, SourceInfo
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class EventProcessingResult:
+    """单个来源的事件处理结果。"""
+
+    events_created: int = 0
+    events_merged: int = 0
+    event_merge_failed: int = 0
+    sources_linked: int = 0
+    subscription_matches_created: int = 0
+
+
+@dataclass
+class ScanEventResult:
+    """整次扫描的事件处理汇总。"""
+
+    events_created: int = 0
+    events_merged: int = 0
+    event_merge_failed: int = 0
+    sources_linked: int = 0
+    subscription_matches_created: int = 0
+
+    def add(self, other: EventProcessingResult) -> None:
+        self.events_created += other.events_created
+        self.events_merged += other.events_merged
+        self.event_merge_failed += other.event_merge_failed
+        self.sources_linked += other.sources_linked
+        self.subscription_matches_created += other.subscription_matches_created
 
 
 class FetchPersistResult:
@@ -29,6 +62,7 @@ class FetchPersistResult:
         fetch_result: FetchResult,
         inserted_count: int = 0,
         duplicated_count: int = 0,
+        inserted_raw_ids: list[uuid.UUID] | None = None,
     ):
         self.fetch_result = fetch_result
         self.fetched_count = fetch_result.fetched_count
@@ -36,12 +70,13 @@ class FetchPersistResult:
         self.next_cursor = fetch_result.next_cursor
         self.inserted_count = inserted_count
         self.duplicated_count = duplicated_count
+        self.inserted_raw_ids = inserted_raw_ids or []
 
 
 class ScanExecutor:
     """统一扫描执行器。
 
-    协调多个数据源 Adapter 的 fetch → 入库 → 游标更新 → 状态记录。
+    协调多个数据源 Adapter 的 fetch → 入库 → 事件合并 → 游标更新 → 状态记录。
     """
 
     def __init__(self, session: AsyncSession):
@@ -58,7 +93,7 @@ class ScanExecutor:
         trigger_type: TriggerType = TriggerType.MANUAL,
         window_start: datetime | None = None,
         window_end: datetime | None = None,
-    ) -> ScanRun:
+    ) -> tuple[ScanRun, ScanEventResult]:
         """执行一次完整扫描。
 
         Args:
@@ -70,8 +105,10 @@ class ScanExecutor:
             window_end: 时间窗口终点。
 
         Returns:
-            更新后的 ScanRun（含最终状态）。
+            (更新后的 ScanRun, ScanEventResult)。
         """
+        scan_event_result = ScanEventResult()
+
         # 1. 创建 ScanRun
         scan_run = await self.scan_run_repo.create_scan_run(
             subscription_id=subscription_id,
@@ -99,6 +136,16 @@ class ScanExecutor:
                     window_start=window_start,
                     window_end=window_end,
                 )
+
+                # 对本次新增 RawContent 执行 EventMerger
+                ep_result = EventProcessingResult()
+                if fp_result.inserted_count > 0 and fp_result.inserted_raw_ids:
+                    ep_result = await self._merge_events(
+                        subscription_id=subscription_id,
+                        inserted_raw_ids=fp_result.inserted_raw_ids,
+                    )
+
+                scan_event_result.add(ep_result)
 
                 await self.scan_run_repo.update_source_run_success(
                     source_run_id=source_run.id,
@@ -133,10 +180,14 @@ class ScanExecutor:
         # 3. 汇总 ScanRun 状态
         scan_run = await self.scan_run_repo.finalize_scan_run(scan_run.id)
 
-        # 4. Commit
+        # 4. 记录事件统计到 ScanRun（利用已有 events_created 字段）
+        scan_run.events_created = scan_event_result.events_created
+        await self.session.flush()
+
+        # 5. Commit
         await self.session.commit()
 
-        return scan_run
+        return scan_run, scan_event_result
 
     async def _fetch_and_persist(
         self,
@@ -146,7 +197,7 @@ class ScanExecutor:
         window_start: datetime | None,
         window_end: datetime | None,
     ) -> FetchPersistResult:
-        """执行单个数据源的 fetch 并入库。"""
+        """执行单个数据源的 fetch 并入库，返回新增 RawContent ID 列表。"""
         adapter = get_adapter(source_info.code)
 
         # 构建游标
@@ -182,6 +233,7 @@ class ScanExecutor:
 
         inserted = 0
         duplicated = 0
+        inserted_raw_ids: list[uuid.UUID] = []
 
         # 入库
         if result.items:
@@ -197,11 +249,68 @@ class ScanExecutor:
                 duplicated,
             )
 
+            # 查询本次新增的 RawContent ID（用于 EventMerger）
+            if inserted > 0:
+                new_external_ids = [item.external_id for item in result.items if item.external_id]
+                if new_external_ids:
+                    stmt = select(RawContent.id).where(
+                        RawContent.source_id == source_info.id,
+                        RawContent.external_id.in_(new_external_ids),
+                    )
+                    rows = await self.session.execute(stmt)
+                    inserted_raw_ids = [row[0] for row in rows.all()]
+
         return FetchPersistResult(
             fetch_result=result,
             inserted_count=inserted,
             duplicated_count=duplicated,
+            inserted_raw_ids=inserted_raw_ids,
         )
+
+    async def _merge_events(
+        self,
+        subscription_id: uuid.UUID,
+        inserted_raw_ids: list[uuid.UUID],
+    ) -> EventProcessingResult:
+        """对新增 RawContent 执行 EventMerger。"""
+        result = EventProcessingResult()
+
+        if not inserted_raw_ids:
+            return result
+
+        try:
+            # 查询 RawContent 对象
+            stmt = select(RawContent).where(RawContent.id.in_(inserted_raw_ids))
+            rows = await self.session.execute(stmt)
+            raw_contents = list(rows.scalars().all())
+
+            if not raw_contents:
+                return result
+
+            merger = EventMerger(self.session)
+            batch = await merger.merge_batch(raw_contents, subscription_id)
+
+            for mr in batch.results:
+                if mr.is_new_event:
+                    result.events_created += 1
+                else:
+                    result.events_merged += 1
+                if mr.is_new_source:
+                    result.sources_linked += 1
+                if mr.is_new_match:
+                    result.subscription_matches_created += 1
+
+            # 合并失败数 = 总处理数 - 成功结果数
+            result.event_merge_failed = batch.total_processed - len(batch.results)
+
+        except Exception:
+            logger.exception(
+                "EventMerger failed for subscription %s",
+                subscription_id,
+            )
+            result.event_merge_failed = len(inserted_raw_ids)
+
+        return result
 
     async def _update_cursor(
         self,

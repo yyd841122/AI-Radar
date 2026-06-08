@@ -33,7 +33,7 @@ from app.schemas.scan_run import (
     ScanSourceRunBrief,
     ScanTriggerResponse,
 )
-from app.services.scan_executor import ScanExecutor
+from app.services.scan_executor import ScanEventResult, ScanExecutor
 from app.sources.registry import get_adapter, list_registered
 from app.sources.types import SourceInfo
 
@@ -88,7 +88,7 @@ class ScanOrchestrator:
         _scan_locks[subscription_id] = True
         try:
             # 4. 执行扫描
-            scan_run = await ScanExecutor(self.session).execute(
+            scan_run, scan_event_result = await ScanExecutor(self.session).execute(
                 subscription_id=subscription_id,
                 source_infos=self.source_infos,
                 search_strategy=self._build_search_strategy(strategy),
@@ -100,7 +100,7 @@ class ScanOrchestrator:
             _scan_locks.pop(subscription_id, None)
 
         # 5. 汇总响应
-        return await self._build_trigger_response(scan_run, sources)
+        return await self._build_trigger_response(scan_run, sources, scan_event_result)
 
     async def get_scan_run(self, scan_run_id: uuid.UUID) -> ScanRunResponse:
         """查询单次 ScanRun。"""
@@ -253,6 +253,7 @@ class ScanOrchestrator:
         self,
         scan_run: ScanRun,
         sources: list[DataSource],
+        scan_event_result: "ScanEventResult | None" = None,
     ) -> ScanTriggerResponse:
         """构建触发扫描响应。"""
         source_code_map = {s.id: s.code for s in sources}
@@ -284,6 +285,7 @@ class ScanOrchestrator:
             total_fetched += sr.items_fetched or 0
             total_inserted += sr.items_accepted or 0
 
+        er = scan_event_result
         return ScanTriggerResponse(
             scan_run_id=scan_run.id,
             subscription_id=scan_run.subscription_id,
@@ -297,6 +299,11 @@ class ScanOrchestrator:
             inserted_count=total_inserted,
             duplicate_count=total_fetched - total_inserted,
             source_runs=briefs,
+            events_created=er.events_created if er else 0,
+            events_merged=er.events_merged if er else 0,
+            event_merge_failed=er.event_merge_failed if er else 0,
+            sources_linked=er.sources_linked if er else 0,
+            subscription_matches_created=er.subscription_matches_created if er else 0,
         )
 
     async def _build_scan_run_response(

@@ -21,7 +21,6 @@ from app.db.init_db import init_test_db
 from app.models.data_source import DataSource
 from app.models.enums import ScanStatus, SourceType
 from app.models.raw_content import RawContent
-from app.models.scan_run import ScanRun
 from app.models.search_strategy import SearchStrategy
 from app.models.source_cursor import SourceCursor
 from app.models.subscription import Subscription
@@ -675,16 +674,22 @@ class TestSecurity:
         assert "secret" not in str(excinfo.value).lower()
 
     @pytest.mark.asyncio
-    async def test_no_hotspot_events_created(self, db_session):
-        """20. 不创建 HotspotEvent"""
+    async def test_hotspot_events_created(self, db_session):
+        """20. 扫描后创建 HotspotEvent"""
+        from app.models.hotspot_event import HotspotEvent
+
         sub, source = await _setup_basic_scan_env(db_session)
         orchestrator = ScanOrchestrator(db_session)
 
-        await orchestrator.trigger_scan(sub.id)
+        result = await orchestrator.trigger_scan(sub.id)
 
-        # ScanRun.events_created == 0
-        stmt = select(ScanRun)
+        # 验证 HotspotEvent 已创建
+        stmt = select(func.count()).select_from(HotspotEvent)
         r = await db_session.execute(stmt)
-        runs = list(r.scalars().all())
-        for run in runs:
-            assert run.events_created == 0
+        event_count = r.scalar()
+        assert event_count > 0
+
+        # 验证 API 响应包含事件统计
+        assert result.events_created > 0
+        assert result.sources_linked > 0
+        assert result.subscription_matches_created > 0
