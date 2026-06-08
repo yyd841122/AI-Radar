@@ -428,7 +428,8 @@ class TwitterAPIIoAdapter(SourceAdapter):
         author_username = ""
         author_info = tweet.get("author")
         if isinstance(author_info, dict):
-            author_username = author_info.get("username", "")
+            # TwitterAPI.io 返回 camelCase：userName, name, id
+            author_username = author_info.get("userName", "") or author_info.get("username", "")
             author_name = author_info.get("name", "")
             author_id = str(author_info.get("id", ""))
         else:
@@ -449,22 +450,25 @@ class TwitterAPIIoAdapter(SourceAdapter):
         title = _truncate_title(text)
         content = clean_text(text)
 
-        # 发布时间
-        published_at = _parse_twitter_datetime(tweet.get("created_at", "") or tweet.get("created_at_utc", ""))
+        # 发布时间：TwitterAPI.io 返回 createdAt (camelCase)
+        published_at = _parse_twitter_datetime(
+            tweet.get("createdAt", "") or tweet.get("created_at", "") or tweet.get("created_at_utc", "")
+        )
 
-        # engagement metrics
+        # engagement metrics：TwitterAPI.io 返回 camelCase (likeCount, retweetCount...)
+        # 同时兼容 snake_case fallback（测试和其他 API 格式）
         engagement: dict[str, Any] = {}
-        for key, source_key in [
-            ("like_count", "like_count"),
-            ("retweet_count", "retweet_count"),
-            ("reply_count", "reply_count"),
-            ("quote_count", "quote_count"),
-            ("view_count", "view_count"),
-            ("bookmark_count", "bookmark_count"),
+        for key, camel_key, snake_key in [
+            ("like_count", "likeCount", "like_count"),
+            ("retweet_count", "retweetCount", "retweet_count"),
+            ("reply_count", "replyCount", "reply_count"),
+            ("quote_count", "quoteCount", "quote_count"),
+            ("view_count", "viewCount", "view_count"),
+            ("bookmark_count", "bookmarkCount", "bookmark_count"),
         ]:
-            val = tweet.get(source_key, 0) or tweet.get("public_metrics", {}).get(source_key, 0)
+            val = tweet.get(camel_key) or tweet.get(snake_key, 0)
             if isinstance(val, dict):
-                val = tweet.get("public_metrics", {}).get(source_key, 0)
+                val = 0
             if val:
                 engagement[key] = int(val)
 

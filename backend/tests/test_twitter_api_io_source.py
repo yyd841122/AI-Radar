@@ -109,6 +109,27 @@ TWITTER_TWEET_MISSING_FIELDS = {
     "id": "200006",
 }
 
+# 真实 TwitterAPI.io 返回的 camelCase 格式
+TWITTER_TWEET_CAMELCASE = {
+    "id": "200007",
+    "text": "This is a tweet from the real TwitterAPI.io format",
+    "createdAt": "Mon Jun 08 00:41:09 +0000 2026",
+    "author": {
+        "type": "user",
+        "userName": "realuser",
+        "name": "Real User",
+        "id": "1007",
+        "isVerified": False,
+    },
+    "likeCount": 42,
+    "retweetCount": 10,
+    "replyCount": 5,
+    "quoteCount": 2,
+    "viewCount": 5000,
+    "bookmarkCount": 3,
+    "lang": "en",
+}
+
 TWITTER_LARGE_RESPONSE = {"tweets": [{"id": str(i), "text": f"Tweet {i}"} for i in range(100)]}
 
 INVALID_JSON = "this is not json"
@@ -471,6 +492,37 @@ class TestNormalization:
         """多行文本取第一行"""
         title = _truncate_title("First line\nSecond line")
         assert title == "First line"
+
+    @pytest.mark.asyncio
+    async def test_camelcase_fields_compatibility(self):
+        """真实 TwitterAPI.io camelCase 字段兼容回归测试"""
+        adapter = TwitterAPIIoAdapter()
+        item = await adapter.normalize(TWITTER_TWEET_CAMELCASE)
+        assert item.external_id == "200007"
+        assert item.source_url == "https://x.com/realuser/status/200007"
+        assert item.author_name == "Real User"
+        assert item.author_external_id == "1007"
+        assert item.published_at is not None
+        assert item.published_at.tzinfo is not None
+        assert item.published_at.year == 2026
+        assert item.engagement_metrics is not None
+        assert item.engagement_metrics["like_count"] == 42
+        assert item.engagement_metrics["retweet_count"] == 10
+        assert item.engagement_metrics["reply_count"] == 5
+        assert item.engagement_metrics["quote_count"] == 2
+        assert item.engagement_metrics["view_count"] == 5000
+        assert item.engagement_metrics["bookmark_count"] == 3
+        assert item.original_language == "en"
+        assert item.is_official is False
+
+    def test_parse_twitter_mon_datetime(self):
+        """Twitter Mon 格式日期解析"""
+        dt = _parse_twitter_datetime("Mon Jun 08 00:41:09 +0000 2026")
+        assert dt is not None
+        assert dt.tzinfo is not None
+        assert dt.year == 2026
+        assert dt.month == 6
+        assert dt.day == 8
 
 
 # ============================================================
