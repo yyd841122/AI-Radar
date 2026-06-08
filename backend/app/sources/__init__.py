@@ -14,6 +14,7 @@ from app.sources.exceptions import (
     SourceRequestFailedError,
     SourceTimeoutError,
 )
+from app.sources.hacker_news import HackerNewsAdapter  # noqa: F401 — trigger @register_adapter
 from app.sources.normalization import (
     MAX_ITEMS_PER_BATCH,
     MAX_RAW_METADATA_BYTES,
