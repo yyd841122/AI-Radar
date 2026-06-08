@@ -683,28 +683,39 @@ class HotspotScorer:
         event.freshness_score = result.freshness.score
         event.priority_score = result.priority.score
         event.verification_status = result.verification_status
-        event.score_reasons = {
-            "relevance": {
-                "components": result.relevance.components,
-                "reasons": result.relevance.reasons,
-            },
-            "confidence": {
-                "components": result.confidence.components,
-                "reasons": result.confidence.reasons,
-            },
-            "heat": {
-                "components": result.heat.components,
-                "reasons": result.heat.reasons,
-            },
-            "freshness": {
-                "components": result.freshness.components,
-                "reasons": result.freshness.reasons,
-            },
-            "priority": {
-                "components": result.priority.components,
-                "reasons": result.priority.reasons,
-            },
-        }
+
+        # 安全构建 score_reasons，防止 None 值导致序列化失败
+        try:
+            event.score_reasons = {
+                "relevance": {
+                    "components": result.relevance.components or {},
+                    "reasons": result.relevance.reasons or [],
+                },
+                "confidence": {
+                    "components": result.confidence.components or {},
+                    "reasons": result.confidence.reasons or [],
+                },
+                "heat": {
+                    "components": result.heat.components or {},
+                    "reasons": result.heat.reasons or [],
+                },
+                "freshness": {
+                    "components": result.freshness.components or {},
+                    "reasons": result.freshness.reasons or [],
+                },
+                "priority": {
+                    "components": result.priority.components or {},
+                    "reasons": result.priority.reasons or [],
+                },
+            }
+        except Exception as e:
+            # 如果构建失败，记录警告并使用安全的默认值
+            logger.warning(
+                "Failed to build score_reasons for event %s: %s. Using empty dict.",
+                event.id,
+                type(e).__name__,
+            )
+            event.score_reasons = {}
 
     async def _update_subscription_match(
         self,
@@ -720,8 +731,9 @@ class HotspotScorer:
         db_result = await self.session.execute(stmt)
         match = db_result.scalar_one_or_none()
         if match:
-            match.relevance_score = result.relevance.score
-            match.priority_score = result.priority.score
+            # 安全访问评分字段，防止 None 值
+            match.relevance_score = result.relevance.score if result.relevance else 0.0
+            match.priority_score = result.priority.score if result.priority else 0.0
 
     # ============================================================
     # 辅助方法
