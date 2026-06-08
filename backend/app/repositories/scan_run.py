@@ -7,7 +7,7 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.enums import ScanStatus, TriggerType
@@ -99,6 +99,40 @@ class ScanRunRepository:
         source_run.error_message = error_message[:500] if error_message else None
 
         await self.session.flush()
+
+    async def get_by_id(self, scan_run_id: uuid.UUID) -> ScanRun | None:
+        """按 ID 查询 ScanRun（连带加载 source_runs）。"""
+        stmt = select(ScanRun).where(ScanRun.id == scan_run_id)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def list_by_subscription(
+        self,
+        subscription_id: uuid.UUID,
+        *,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[ScanRun], int]:
+        """按订阅分页列出 ScanRun（按 started_at desc）。"""
+        base_query = select(ScanRun).where(ScanRun.subscription_id == subscription_id)
+        count_query = select(func.count()).select_from(ScanRun).where(ScanRun.subscription_id == subscription_id)
+
+        total_result = await self.session.execute(count_query)
+        total = total_result.scalar() or 0
+
+        offset = (page - 1) * page_size
+        result = await self.session.execute(
+            base_query.order_by(ScanRun.started_at.desc()).offset(offset).limit(page_size)
+        )
+        items = list(result.scalars().all())
+
+        return items, total
+
+    @staticmethod
+    def calc_total_pages(total: int, page_size: int) -> int:
+        import math
+
+        return math.ceil(total / page_size) if total > 0 else 0
 
     async def finalize_scan_run(
         self,

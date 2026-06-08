@@ -21,6 +21,23 @@ from app.sources.types import CursorInfo, FetchRequest, FetchResult, SourceInfo
 logger = logging.getLogger(__name__)
 
 
+class FetchPersistResult:
+    """_fetch_and_persist 的返回结果，包含 FetchResult 和入库统计。"""
+
+    def __init__(
+        self,
+        fetch_result: FetchResult,
+        inserted_count: int = 0,
+        duplicated_count: int = 0,
+    ):
+        self.fetch_result = fetch_result
+        self.fetched_count = fetch_result.fetched_count
+        self.request_count = fetch_result.request_count
+        self.next_cursor = fetch_result.next_cursor
+        self.inserted_count = inserted_count
+        self.duplicated_count = duplicated_count
+
+
 class ScanExecutor:
     """统一扫描执行器。
 
@@ -75,7 +92,7 @@ class ScanExecutor:
             )
 
             try:
-                result = await self._fetch_and_persist(
+                fp_result = await self._fetch_and_persist(
                     subscription_id=subscription_id,
                     source_info=source_info,
                     search_strategy=search_strategy,
@@ -85,17 +102,17 @@ class ScanExecutor:
 
                 await self.scan_run_repo.update_source_run_success(
                     source_run_id=source_run.id,
-                    items_fetched=result.fetched_count,
-                    items_accepted=result.fetched_count,
-                    request_count=result.request_count,
+                    items_fetched=fp_result.fetched_count,
+                    items_accepted=fp_result.inserted_count,
+                    request_count=fp_result.request_count,
                 )
 
                 # 推进游标（仅成功时）
-                if result.next_cursor:
+                if fp_result.next_cursor:
                     await self._update_cursor(
                         subscription_id=subscription_id,
                         source_info=source_info,
-                        result=result,
+                        next_cursor=fp_result.next_cursor,
                     )
 
             except Exception as e:
@@ -128,7 +145,7 @@ class ScanExecutor:
         search_strategy: Any,
         window_start: datetime | None,
         window_end: datetime | None,
-    ) -> FetchResult:
+    ) -> FetchPersistResult:
         """执行单个数据源的 fetch 并入库。"""
         adapter = get_adapter(source_info.code)
 
@@ -163,6 +180,9 @@ class ScanExecutor:
         # Fetch
         result = await adapter.fetch(request)
 
+        inserted = 0
+        duplicated = 0
+
         # 入库
         if result.items:
             inserted, duplicated = await self.raw_content_repo.bulk_insert(
@@ -177,20 +197,24 @@ class ScanExecutor:
                 duplicated,
             )
 
-        return result
+        return FetchPersistResult(
+            fetch_result=result,
+            inserted_count=inserted,
+            duplicated_count=duplicated,
+        )
 
     async def _update_cursor(
         self,
         subscription_id: uuid.UUID,
         source_info: SourceInfo,
-        result: FetchResult,
+        next_cursor: str | None,
     ) -> None:
         """从 FetchResult 解析并更新游标。"""
-        if not result.next_cursor:
+        if not next_cursor:
             return
 
         # 解析 cursor 格式："{timestamp}|{external_id}"
-        parts = result.next_cursor.split("|", 1)
+        parts = next_cursor.split("|", 1)
         timestamp_str = parts[0] if len(parts) > 0 else ""
         external_id = parts[1] if len(parts) > 1 else ""
 
@@ -204,7 +228,7 @@ class ScanExecutor:
         await self.cursor_repo.update_cursor(
             source_id=source_info.id,
             subscription_id=subscription_id,
-            cursor_value=result.next_cursor,
+            cursor_value=next_cursor,
             last_item_timestamp=last_timestamp,
             last_external_id=external_id,
         )

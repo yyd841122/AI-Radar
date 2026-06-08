@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.health import router as health_router
+from app.api.scan import router as scan_router
 from app.api.search_strategies import router as search_strategies_router
 from app.api.subscriptions import router as subscriptions_router
 from app.core.config import get_settings
@@ -53,3 +54,4 @@ app.add_middleware(
 app.include_router(health_router)
 app.include_router(subscriptions_router)
 app.include_router(search_strategies_router)
+app.include_router(scan_router)
