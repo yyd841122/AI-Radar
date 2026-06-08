@@ -304,6 +304,9 @@ class ScanOrchestrator:
             event_merge_failed=er.event_merge_failed if er else 0,
             sources_linked=er.sources_linked if er else 0,
             subscription_matches_created=er.subscription_matches_created if er else 0,
+            events_scored=er.events_scored if er else 0,
+            event_score_failed=er.event_score_failed if er else 0,
+            matches_scored=er.matches_scored if er else 0,
         )
 
     async def _build_scan_run_response(

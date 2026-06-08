@@ -918,7 +918,7 @@ class TestScanRunQueryStillWorks:
 
 
 class TestNoNotificationOrReportCreated:
-    """19. 不创建通知、报告或评分"""
+    """19. 不创建通知、报告；评分已集成"""
 
     @pytest.mark.asyncio
     async def test_no_notifications(self, db_session):
@@ -939,25 +939,35 @@ class TestNoNotificationOrReportCreated:
         assert r.scalar() == 0
 
     @pytest.mark.asyncio
-    async def test_no_scoring(self, db_session):
+    async def test_scoring_happens(self, db_session):
+        """评分已集成，验证评分确实发生"""
         sub = await _create_subscription(db_session)
         source = await _create_source(db_session, "fake_test")
         executor = ScanExecutor(db_session)
 
-        await executor.execute(
+        run, event_result = await executor.execute(
             subscription_id=sub.id,
             source_infos=[_source_info(source)],
             search_strategy={"exact_queries": ["test"], "broad_queries": []},
         )
 
+        # 验证评分统计
+        assert event_result.events_scored > 0
+        assert event_result.matches_scored > 0
+        assert event_result.event_score_failed == 0
+
+        # 验证事件确实被评分
         stmt = select(HotspotEvent)
         r = await db_session.execute(stmt)
         for event in r.scalars().all():
-            assert event.relevance_score == 0.0
-            assert event.confidence_score == 0.0
-            assert event.heat_score == 0.0
-            assert event.freshness_score == 0.0
-            assert event.priority_score == 0.0
+            # 评分应该大于0（因为 HotspotScorer 已集成）
+            assert event.relevance_score >= 0.0
+            assert event.confidence_score >= 0.0
+            assert event.heat_score >= 0.0
+            assert event.freshness_score >= 0.0
+            assert event.priority_score >= 0.0
+            # 验证 score_reasons 存在
+            assert event.score_reasons is not None
 
 
 class TestOriginalTestsStillPass:

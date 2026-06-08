@@ -70,3 +70,6 @@ class ScanTriggerResponse(BaseModel):
     event_merge_failed: int = 0
     sources_linked: int = 0
     subscription_matches_created: int = 0
+    events_scored: int = 0
+    event_score_failed: int = 0
+    matches_scored: int = 0

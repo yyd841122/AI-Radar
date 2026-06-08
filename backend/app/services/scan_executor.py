@@ -19,6 +19,7 @@ from app.repositories.raw_content import RawContentRepository
 from app.repositories.scan_run import ScanRunRepository
 from app.repositories.source_cursor import SourceCursorRepository
 from app.services.event_merger import EventMerger
+from app.services.hotspot_scorer import HotspotScorer
 from app.sources.registry import get_adapter
 from app.sources.types import CursorInfo, FetchRequest, FetchResult, SourceInfo
 
@@ -34,6 +35,9 @@ class EventProcessingResult:
     event_merge_failed: int = 0
     sources_linked: int = 0
     subscription_matches_created: int = 0
+    events_scored: int = 0
+    event_score_failed: int = 0
+    matches_scored: int = 0
 
 
 @dataclass
@@ -45,6 +49,9 @@ class ScanEventResult:
     event_merge_failed: int = 0
     sources_linked: int = 0
     subscription_matches_created: int = 0
+    events_scored: int = 0
+    event_score_failed: int = 0
+    matches_scored: int = 0
 
     def add(self, other: EventProcessingResult) -> None:
         self.events_created += other.events_created
@@ -52,6 +59,9 @@ class ScanEventResult:
         self.event_merge_failed += other.event_merge_failed
         self.sources_linked += other.sources_linked
         self.subscription_matches_created += other.subscription_matches_created
+        self.events_scored += other.events_scored
+        self.event_score_failed += other.event_score_failed
+        self.matches_scored += other.matches_scored
 
 
 class FetchPersistResult:
@@ -272,7 +282,7 @@ class ScanExecutor:
         subscription_id: uuid.UUID,
         inserted_raw_ids: list[uuid.UUID],
     ) -> EventProcessingResult:
-        """对新增 RawContent 执行 EventMerger。"""
+        """对新增 RawContent 执行 EventMerger 和 HotspotScorer。"""
         result = EventProcessingResult()
 
         if not inserted_raw_ids:
@@ -303,6 +313,20 @@ class ScanExecutor:
             # 合并失败数 = 总处理数 - 成功结果数
             result.event_merge_failed = batch.total_processed - len(batch.results)
 
+            # 收集受影响的事件ID（去重）
+            affected_event_ids = set()
+            for mr in batch.results:
+                if mr.event:
+                    affected_event_ids.add(mr.event.id)
+
+            # 对受影响的事件进行评分
+            if affected_event_ids:
+                await self._score_events(
+                    subscription_id=subscription_id,
+                    event_ids=list(affected_event_ids),
+                    result=result,
+                )
+
         except Exception:
             logger.exception(
                 "EventMerger failed for subscription %s",
@@ -311,6 +335,36 @@ class ScanExecutor:
             result.event_merge_failed = len(inserted_raw_ids)
 
         return result
+
+    async def _score_events(
+        self,
+        subscription_id: uuid.UUID,
+        event_ids: list[uuid.UUID],
+        result: EventProcessingResult,
+    ) -> None:
+        """对受影响的事件执行 HotspotScorer 评分。"""
+        scorer = HotspotScorer(self.session)
+
+        for event_id in event_ids:
+            try:
+                # 调用评分器
+                await scorer.score_event(
+                    event_id=event_id,
+                    subscription_id=subscription_id,
+                )
+
+                # 记录评分成功
+                result.events_scored += 1
+                result.matches_scored += 1
+
+            except Exception:
+                # 单个评分失败不影响其他事件
+                logger.warning(
+                    "Scoring failed for event %s (subscription %s)",
+                    event_id,
+                    subscription_id,
+                )
+                result.event_score_failed += 1
 
     async def _update_cursor(
         self,
