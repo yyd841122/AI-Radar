@@ -18,6 +18,7 @@ from app.schemas.subscription import (
     SubscriptionRead,
     SubscriptionUpdate,
 )
+from app.services.scheduler_service import get_scheduler_service
 from app.services.subscription import SubscriptionService
 
 router = APIRouter(prefix="/api/subscriptions", tags=["subscriptions"])
@@ -52,6 +53,12 @@ async def create_subscription(
     try:
         sub = await service.create(body)
         await service.session.commit()
+
+        # 如果启用订阅，添加调度任务
+        if sub.enabled:
+            scheduler = get_scheduler_service()
+            await scheduler.add_or_update_subscription_job(sub.id, sub.scan_frequency)
+
         return sub
     except (DatabaseConflictError, DatabaseError) as exc:
         raise _map_exception(exc) from exc
@@ -102,6 +109,19 @@ async def update_subscription(
     try:
         sub = await service.update(subscription_id, body)
         await service.session.commit()
+
+        # 同步调度器任务
+        scheduler = get_scheduler_service()
+        # 如果 scan_frequency 变化或 enabled 变化，需要更新任务
+        update_data = service._prepare_update_data(body)
+        needs_schedule_update = "scan_frequency" in update_data or "enabled" in update_data
+
+        if needs_schedule_update:
+            if sub.enabled:
+                await scheduler.add_or_update_subscription_job(sub.id, sub.scan_frequency)
+            else:
+                scheduler.remove_subscription_job(sub.id)
+
         return sub
     except (SubscriptionNotFoundError, DatabaseConflictError, DatabaseError) as exc:
         raise _map_exception(exc) from exc
@@ -116,6 +136,11 @@ async def enable_subscription(
     try:
         sub = await service.enable(subscription_id)
         await service.session.commit()
+
+        # 添加调度任务
+        scheduler = get_scheduler_service()
+        await scheduler.add_or_update_subscription_job(sub.id, sub.scan_frequency)
+
         return sub
     except SubscriptionNotFoundError as exc:
         raise _map_exception(exc) from exc
@@ -130,6 +155,11 @@ async def disable_subscription(
     try:
         sub = await service.disable(subscription_id)
         await service.session.commit()
+
+        # 移除调度任务
+        scheduler = get_scheduler_service()
+        scheduler.remove_subscription_job(sub.id)
+
         return sub
     except SubscriptionNotFoundError as exc:
         raise _map_exception(exc) from exc
@@ -142,6 +172,11 @@ async def delete_subscription(
 ):
     """删除订阅"""
     try:
+        # 先移除调度任务
+        scheduler = get_scheduler_service()
+        scheduler.remove_subscription_job(subscription_id)
+
+        # 再删除订阅
         await service.delete(subscription_id)
         await service.session.commit()
         return Response(status_code=204)

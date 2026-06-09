@@ -1,0 +1,282 @@
+"""AI Hot Radar - Scheduler Service
+
+定时扫描调度服务：管理 APScheduler，为启用订阅创建定时任务，到期调用 ScanOrchestrator。
+"""
+
+import logging
+import uuid
+from datetime import UTC
+
+from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.interval import IntervalTrigger
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.repositories.subscription import SubscriptionRepository
+from app.services.scan_orchestrator import ScanOrchestrator
+
+logger = logging.getLogger(__name__)
+
+# 任务 ID 前缀
+JOB_PREFIX = "subscription_scan"
+
+# 扫描频率映射（分钟）
+FREQUENCY_MAP = {
+    "30m": 30,
+    "1h": 60,
+    "3h": 180,
+    "6h": 360,
+    "24h": 1440,
+}
+
+# 任务存储数据库路径
+SCHEDULER_DB_URL = "sqlite:///data/scheduler.db"
+
+
+class SchedulerService:
+    """定时扫描调度服务。"""
+
+    def __init__(self, db_session: AsyncSession | None = None):
+        """初始化调度器。
+
+        Args:
+            db_session: 数据库会话（用于启动恢复和任务执行时获取订阅状态）
+        """
+        self._db_session = db_session
+        self._scheduler: AsyncIOScheduler | None = None
+        self._jobstore = SQLAlchemyJobStore(url=SCHEDULER_DB_URL)
+
+    @property
+    def scheduler(self) -> AsyncIOScheduler:
+        """获取调度器实例（懒加载）。"""
+        if self._scheduler is None:
+            self._scheduler = AsyncIOScheduler(
+                jobstores={"default": self._jobstore},
+                timezone=UTC,
+            )
+        return self._scheduler
+
+    def start(self) -> None:
+        """启动调度器。"""
+        if not self.scheduler.running:
+            self.scheduler.start()
+            logger.info("Scheduler started")
+
+    async def startup_recovery(self, session: AsyncSession) -> None:
+        """启动时恢复所有启用订阅的定时任务。
+
+        流程：
+        1. 获取所有启用的订阅
+        2. 为每个订阅创建或更新任务（使用 replace_existing）
+        3. 清理已禁用或删除订阅的残留任务
+        """
+        sub_repo = SubscriptionRepository(session)
+        enabled_subs = await sub_repo.list_enabled()
+
+        # 记录当前启用订阅 ID 集合
+        enabled_ids = {sub.id for sub in enabled_subs}
+
+        # 获取调度器中的现有任务
+        existing_jobs = self.scheduler.get_jobs()
+        existing_job_ids = {job.id for job in existing_jobs if job.id and job.id.startswith(JOB_PREFIX)}
+
+        # 为启用订阅创建任务
+        for sub in enabled_subs:
+            await self.add_or_update_subscription_job(sub.id, sub.scan_frequency)
+
+        # 清理残留任务（已禁用或删除的订阅）
+        for job_id in existing_job_ids:
+            # 从 job_id 提取 subscription_id
+            try:
+                sub_id_str = job_id.replace(f"{JOB_PREFIX}:", "")
+                sub_uuid = uuid.UUID(sub_id_str)
+                if sub_uuid not in enabled_ids:
+                    self.remove_subscription_job(sub_uuid)
+                    logger.info("Removed stale job for subscription: %s", sub_uuid)
+            except (ValueError, AttributeError):
+                # 无法解析的 job_id，跳过
+                continue
+
+        logger.info("Startup recovery completed. Active jobs: %d", len(self.scheduler.get_jobs()))
+
+    def shutdown(self, wait: bool = True) -> None:
+        """关闭调度器。
+
+        Args:
+            wait: 是否等待运行中的任务完成
+        """
+        if self.scheduler.running:
+            self.scheduler.shutdown(wait=wait)
+            logger.info("Scheduler shutdown complete")
+
+    def get_job_id(self, subscription_id: uuid.UUID) -> str:
+        """生成稳定的任务 ID。"""
+        return f"{JOB_PREFIX}:{subscription_id}"
+
+    async def add_or_update_subscription_job(
+        self,
+        subscription_id: uuid.UUID,
+        scan_frequency: str,
+    ) -> None:
+        """为订阅添加或更新定时任务。
+
+        Args:
+            subscription_id: 订阅 ID
+            scan_frequency: 扫描频率（30m, 1h, 3h, 6h, 24h）
+        """
+        if scan_frequency not in FREQUENCY_MAP:
+            logger.warning(
+                "Unsupported scan frequency: %s for subscription: %s",
+                scan_frequency,
+                subscription_id,
+            )
+            return
+
+        minutes = FREQUENCY_MAP[scan_frequency]
+        job_id = self.get_job_id(subscription_id)
+
+        # 检查任务是否已存在
+        existing_job = self.scheduler.get_job(job_id)
+
+        if existing_job:
+            # 更新现有任务的触发器
+            self.scheduler.reschedule_job(
+                job_id,
+                trigger=IntervalTrigger(minutes=minutes, timezone=UTC),
+            )
+            logger.debug(
+                "Updated job for subscription: %s, frequency: %s",
+                subscription_id,
+                scan_frequency,
+            )
+        else:
+            # 添加新任务
+            self.scheduler.add_job(
+                self._execute_scan,
+                trigger=IntervalTrigger(minutes=minutes, timezone=UTC),
+                id=job_id,
+                args=[subscription_id],
+                replace_existing=True,
+            )
+            logger.debug(
+                "Added job for subscription: %s, frequency: %s",
+                subscription_id,
+                scan_frequency,
+            )
+
+    def remove_subscription_job(self, subscription_id: uuid.UUID) -> None:
+        """移除订阅的定时任务。"""
+        job_id = self.get_job_id(subscription_id)
+        job = self.scheduler.get_job(job_id)
+        if job:
+            self.scheduler.remove_job(job_id)
+            logger.debug("Removed job for subscription: %s", subscription_id)
+
+    async def _execute_scan(self, subscription_id: uuid.UUID) -> None:
+        """执行扫描任务（由调度器调用）。
+
+        Args:
+            subscription_id: 订阅 ID
+        """
+        logger.info("Executing scheduled scan for subscription: %s", subscription_id)
+
+        # 需要创建新的数据库会话
+        from app.db.session import get_session_factory
+
+        async_session_maker = get_session_factory()
+
+        async with async_session_maker() as session:
+            orchestrator = ScanOrchestrator(session)
+            try:
+                # 调用现有的 trigger_scan
+                await orchestrator.trigger_scan(subscription_id)
+                logger.info("Scheduled scan completed for subscription: %s", subscription_id)
+            except Exception as e:
+                # 记录错误但不抛出异常（避免影响其他任务）
+                logger.error(
+                    "Scheduled scan failed for subscription: %s, error: %s",
+                    subscription_id,
+                    str(e),
+                    exc_info=True,
+                )
+
+    def get_status(self) -> dict:
+        """获取调度器状态。
+
+        Returns:
+            包含调度器运行状态和任务信息的字典
+        """
+        jobs = self.scheduler.get_jobs()
+        subscription_jobs = []
+        for job in jobs:
+            if job.id and job.id.startswith(JOB_PREFIX):
+                # next_run_time 可能不存在（调度器未启动）
+                next_run = None
+                if hasattr(job, 'next_run_time') and job.next_run_time:
+                    next_run = job.next_run_time.isoformat()
+
+                subscription_jobs.append({
+                    "job_id": job.id,
+                    "subscription_id": job.id.replace(f"{JOB_PREFIX}:", ""),
+                    "next_run_time": next_run,
+                })
+
+        return {
+            "running": self.scheduler.running,
+            "job_count": len(subscription_jobs),
+            "jobs": subscription_jobs,
+        }
+
+    def get_subscription_job_status(self, subscription_id: uuid.UUID) -> dict | None:
+        """获取订阅的任务状态。
+
+        Args:
+            subscription_id: 订阅 ID
+
+        Returns:
+            任务状态字典，如果任务不存在则返回 None
+        """
+        job_id = self.get_job_id(subscription_id)
+        job = self.scheduler.get_job(job_id)
+        if not job:
+            return None
+
+        # 从 trigger 推断频率
+        frequency = "unknown"
+        if hasattr(job.trigger, "interval_length"):
+            minutes = job.trigger.interval_length / 60  # 转换为分钟
+            for freq, mins in FREQUENCY_MAP.items():
+                if mins == minutes:
+                    frequency = freq
+                    break
+
+        # next_run_time 可能不存在（调度器未启动）
+        next_run = None
+        if hasattr(job, 'next_run_time') and job.next_run_time:
+            next_run = job.next_run_time.isoformat()
+
+        return {
+            "job_id": job.id,
+            "subscription_id": str(subscription_id),
+            "registered": True,
+            "next_run_time": next_run,
+            "frequency": frequency,
+        }
+
+
+# 全局调度器实例
+_scheduler_service: SchedulerService | None = None
+
+
+def get_scheduler_service() -> SchedulerService:
+    """获取全局调度器服务单例。"""
+    global _scheduler_service
+    if _scheduler_service is None:
+        _scheduler_service = SchedulerService()
+    return _scheduler_service
+
+
+def set_scheduler_service(service: SchedulerService) -> None:
+    """设置全局调度器服务（用于测试）。"""
+    global _scheduler_service
+    _scheduler_service = service

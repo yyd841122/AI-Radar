@@ -9,11 +9,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.health import router as health_router
 from app.api.hotspots import router as hotspots_router
 from app.api.scan import router as scan_router
+from app.api.scheduler import router as scheduler_router
 from app.api.search_strategies import router as search_strategies_router
 from app.api.subscriptions import router as subscriptions_router
 from app.core.config import get_settings
 from app.core.logging import setup_logging
-from app.db.session import dispose_engine
+from app.db.session import dispose_engine, get_db
+from app.services.scheduler_service import get_scheduler_service
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +29,17 @@ async def lifespan(app: FastAPI):
     # 启动时：验证数据库配置可用（不执行 Migration，不执行 create_all）
     logger.info("Application starting, database config validated")
 
+    # 启动调度器并恢复启用订阅任务
+    scheduler = get_scheduler_service()
+    async for db in get_db():
+        await scheduler.startup_recovery(db)
+        break
+    scheduler.start()
+
     yield
 
-    # 关闭时：释放数据库引擎
+    # 关闭时：停止调度器，释放数据库引擎
+    scheduler.shutdown(wait=False)
     await dispose_engine()
     logger.info("Application shutdown complete")
 
@@ -53,6 +63,7 @@ app.add_middleware(
 
 # 注册路由
 app.include_router(health_router)
+app.include_router(scheduler_router)
 app.include_router(subscriptions_router)
 app.include_router(search_strategies_router)
 app.include_router(scan_router)

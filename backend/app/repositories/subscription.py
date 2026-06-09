@@ -78,6 +78,13 @@ class SubscriptionRepository:
             await self.session.rollback()
             raise DatabaseError(str(e)) from e
 
+    async def list_enabled(self) -> list[Subscription]:
+        """查询所有启用的订阅。"""
+        result = await self.session.execute(
+            select(Subscription).where(Subscription.enabled.is_(True))
+        )
+        return list(result.scalars().all())
+
     async def list_paginated(
         self,
         *,
