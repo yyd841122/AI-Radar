@@ -211,6 +211,9 @@ class TestReportGenerateAPI:
 
         resp = await client.post("/api/reports/generate", json=request_data)
 
+        if resp.status_code != 201:
+            print(f"Error response: {resp.text}")
+
         assert resp.status_code == 201
         data = resp.json()
         assert data["subscription_id"] == str(subscription.id)

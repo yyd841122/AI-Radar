@@ -39,6 +39,7 @@ class ReportResponse(ReportBase):
     id: uuid.UUID
     created_at: datetime
     updated_at: datetime
+    markdown: str | None = None  # 动态生成的 Markdown 内容
 
     class Config:
         from_attributes = True

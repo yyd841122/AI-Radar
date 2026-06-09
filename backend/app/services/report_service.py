@@ -244,6 +244,110 @@ class ReportService:
 
         return json.dumps(report_data, ensure_ascii=False, indent=2)
 
+    def _build_markdown_content(
+        self,
+        hotspots: list[HotspotEvent],
+        window_start: datetime,
+        window_end: datetime,
+        report_type: ReportType,
+        title: str,
+    ) -> str:
+        """构建 Markdown 格式的报告内容。
+
+        Args:
+            hotspots: 热点列表
+            window_start: 时间窗口开始
+            window_end: 时间窗口结束
+            report_type: 报告类型
+            title: 报告标题
+
+        Returns:
+            Markdown 格式的报告内容
+        """
+        # 统计信息
+        total_count = len(hotspots)
+        high_priority_count = sum(1 for h in hotspots if h.priority_score >= 80)
+        confirmed_count = sum(1 for h in hotspots if h.verification_status == VerificationStatus.CONFIRMED)
+        official_source_count = sum(h.official_source_count for h in hotspots)
+
+        # 报告类型名称
+        report_type_name = {
+            ReportType.DAILY: "日报",
+            ReportType.MORNING: "早报",
+            ReportType.EVENING: "晚报",
+            ReportType.WINDOW_SUMMARY: "汇总",
+        }.get(report_type, "报告")
+
+        # 构建 Markdown
+        lines = []
+        lines.append(f"# {title}")
+        lines.append("")
+        lines.append(f"**报告类型**: {report_type_name}")
+        lines.append(f"**时间范围**: {window_start.strftime('%Y-%m-%d %H:%M')} ~ {window_end.strftime('%Y-%m-%d %H:%M')} UTC")
+        lines.append(f"**生成时间**: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S')} UTC")
+        lines.append("")
+        lines.append("## 📊 统计概览")
+        lines.append("")
+        lines.append(f"- **热点总数**: {total_count}")
+        lines.append(f"- **高优先级** (≥80): {high_priority_count}")
+        lines.append(f"- **已确认**: {confirmed_count}")
+        lines.append(f"- **官方来源数**: {official_source_count}")
+        lines.append("")
+
+        if hotspots:
+            lines.append("## 🔥 热点列表")
+            lines.append("")
+
+            for i, h in enumerate(hotspots[:TOP_HOTSPOTS_LIMIT], 1):
+                # 获取主来源链接
+                primary_url = None
+                if h.hotspot_sources:
+                    for source in h.hotspot_sources:
+                        if source.raw_content and source.raw_content.source_url:
+                            url = source.raw_content.source_url
+                            if self._is_safe_url(url):
+                                primary_url = url[:MAX_URL_LENGTH]
+                                break
+
+                # 状态标签
+                status_emoji = {
+                    VerificationStatus.CONFIRMED: "✅",
+                    VerificationStatus.LIKELY_TRUE: "✅",
+                    VerificationStatus.NEEDS_VERIFICATION: "⏳",
+                    VerificationStatus.SUSPICIOUS: "⚠️",
+                }.get(h.verification_status, "❓")
+
+                lines.append(f"### {i}. {status_emoji} {h.title[:MAX_TITLE_LENGTH] if h.title else h.original_title[:MAX_TITLE_LENGTH]}")
+                lines.append("")
+
+                if h.summary:
+                    summary = h.summary[:300] if len(h.summary) > 300 else h.summary
+                    lines.append(f"{summary}...")
+                    lines.append("")
+
+                lines.append(f"**优先级**: {h.priority_score:.1f} | **可信度**: {h.confidence_score:.1f} | **热度**: {h.heat_score:.1f}")
+                lines.append("")
+
+                if primary_url:
+                    lines.append(f"🔗 [查看原文]({primary_url})")
+                else:
+                    lines.append("🔗 无可用链接")
+                lines.append("")
+
+                lines.append("---")
+                lines.append("")
+        else:
+            lines.append("## 🔥 热点列表")
+            lines.append("")
+            lines.append("*本时段内无匹配热点*")
+            lines.append("")
+
+        lines.append("---")
+        lines.append("")
+        lines.append(f"*由 AI Hot Radar 自动生成 | 报告 ID: {uuid.uuid4()}*")
+
+        return "\n".join(lines)
+
     def _generate_title(
         self,
         subscription_id: uuid.UUID,
