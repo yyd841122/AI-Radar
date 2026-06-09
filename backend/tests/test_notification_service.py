@@ -157,7 +157,7 @@ class TestNotificationRules:
         """测试飞书客户端未启用时跳过通知。"""
         # 创建禁用的飞书客户端
         service = NotificationService(db_session)
-        disabled_client = FeishuClient(webhook_url="")
+        disabled_client = FeishuClient(webhook_url="invalid-url")
         service.feishu_client = disabled_client
 
         event_id = uuid.uuid4()

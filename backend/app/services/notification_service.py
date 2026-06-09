@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import selectinload, joinedload
 
 from app.models.enums import (
     DeliveryType,
@@ -19,6 +19,8 @@ from app.models.enums import (
     VerificationStatus,
 )
 from app.models.hotspot_event import HotspotEvent
+from app.models.hotspot_source import HotspotSource
+from app.models.raw_content import RawContent
 from app.models.notification import NotificationDelivery, NotificationRule
 from app.models.subscription import Subscription
 from app.models.match import SubscriptionMatch
@@ -113,6 +115,7 @@ class NotificationService:
             select(HotspotEvent)
             .where(HotspotEvent.id.in_(event_ids))
             .options(selectinload(HotspotEvent.subscription_matches))
+            .options(selectinload(HotspotEvent.hotspot_sources).selectinload(HotspotSource.raw_content))
         )
         result = await self.session.execute(stmt)
         events = list(result.scalars().all())
@@ -181,6 +184,14 @@ class NotificationService:
                     subscription_id,
                 )
                 stats["notifications_failed"] += 1
+
+        # 提交事务，确保幂等键记录持久化
+        # 这样后续调用能查询到已存在的记录，避免重复发送
+        try:
+            await self.session.commit()
+        except Exception as e:
+            logger.exception("Failed to commit notification session: %s", e)
+            # Commit 失败不影响统计返回，调用者可处理
 
         return stats
 
@@ -342,13 +353,14 @@ class NotificationService:
 
         content = "\n".join(parts)
 
-        # 构建链接（来自 HotspotSource）
+        # 构建链接（来自 HotspotSource -> RawContent）
         links = []
         for source in event.hotspot_sources[:5]:  # 最多 5 个链接
-            if source.url:
+            # 通过关联的 raw_content 获取 URL
+            if source.raw_content and source.raw_content.source_url:
                 links.append({
-                    "name": source.source_name or "来源",
-                    "url": source.url,
+                    "name": source.raw_content.source_url or "来源",
+                    "url": source.raw_content.source_url,
                 })
 
         return title, content, links

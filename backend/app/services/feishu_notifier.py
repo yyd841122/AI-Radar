@@ -3,6 +3,7 @@
 支持飞书自定义机器人 Webhook，包括签名验证、消息构建和发送。
 """
 
+import base64
 import hashlib
 import hmac
 import logging
@@ -83,6 +84,12 @@ class FeishuClient:
     def _generate_signature(self, timestamp: int) -> str:
         """生成飞书签名。
 
+        飞书官方签名算法：
+        - key = timestamp + "\n" + secret
+        - msg = b""
+        - digest = hmac.new(key.encode(), msg, digestmod=hashlib.sha256).digest()
+        - sign = base64.b64encode(digest).decode("utf-8")
+
         Args:
             timestamp: 当前时间戳（秒）
 
@@ -92,15 +99,19 @@ class FeishuClient:
         if not self.webhook_secret:
             return ""
 
-        # 飞书签名算法：timestamp + key 作为字符串，进行 HMAC-SHA256 加密
-        string_to_sign = f"{timestamp}\n{self.webhook_secret}"
-        hmac_code = hmac.new(
-            self.webhook_secret.encode("utf-8"),
-            string_to_sign.encode("utf-8"),
+        # 飞书官方算法：key = timestamp + "\n" + secret
+        key = f"{timestamp}\n{self.webhook_secret}"
+        # msg 为空字节
+        msg = b""
+        # HMAC-SHA256 计算
+        digest = hmac.new(
+            key.encode("utf-8"),
+            msg,
             digestmod=hashlib.sha256,
         ).digest()
 
-        return hmac_code.hex()
+        # Base64 编码
+        return base64.b64encode(digest).decode("utf-8")
 
     def _build_text_message(self, content: str) -> dict[str, Any]:
         """构建文本消息。
@@ -132,8 +143,8 @@ class FeishuClient:
         Returns:
             飞书富文本消息格式
         """
-        # 构建文本段落
-        text_elements = [
+        # 构建文本段落元素
+        paragraph_elements = [
             {
                 "tag": "text",
                 "text": content,
@@ -142,16 +153,16 @@ class FeishuClient:
 
         # 添加链接（如果有）
         if links:
-            text_elements.append({"tag": "text", "text": "\n\n来源："})
+            paragraph_elements.append({"tag": "text", "text": "\n\n来源："})
             for link in links[:5]:  # 最多显示 5 个链接
-                text_elements.append(
+                paragraph_elements.append(
                     {
                         "tag": "a",
                         "text": link.get("name", "链接"),
                         "href": link.get("url", "")[:MAX_URL_LENGTH],
                     }
                 )
-                text_elements.append({"tag": "text", "text": " "})
+                paragraph_elements.append({"tag": "text", "text": " "})
 
         return {
             "msg_type": "post",
@@ -160,12 +171,7 @@ class FeishuClient:
                     "zh_cn": {
                         "title": title[:MAX_TITLE_LENGTH],
                         "content": [
-                            [
-                                {
-                                    "tag": "div",
-                                    "text": text_elements,
-                                }
-                            ]
+                            paragraph_elements,  # 一个段落，是一个元素数组
                         ],
                     }
                 }
@@ -220,7 +226,7 @@ class FeishuClient:
 
                     # 飞书成功响应：{"code": 0, "msg": "success"}
                     if response.status_code == 200:
-                        data = await response.json()
+                        data = response.json()
                         if data.get("code") == 0:
                             logger.info(
                                 "Feishu message sent successfully, notification_id=%s",
