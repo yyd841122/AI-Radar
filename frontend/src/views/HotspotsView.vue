@@ -34,7 +34,7 @@
             placeholder="验证状态"
             clearable
             size="small"
-            style="width: 150px"
+            class="filter-control filter-control--select"
             @update:value="onFilterChange"
           />
           <n-input-number
@@ -43,7 +43,7 @@
             :min="0"
             :max="100"
             size="small"
-            style="width: 130px"
+            class="filter-control filter-control--num"
             @update:value="onFilterChange"
           />
           <n-input-number
@@ -52,7 +52,7 @@
             :min="0"
             :max="100"
             size="small"
-            style="width: 130px"
+            class="filter-control filter-control--num"
             @update:value="onFilterChange"
           />
           <n-checkbox v-model:checked="officialOnlyModel" @update:checked="onFilterChange">
@@ -73,7 +73,7 @@
               :min="0"
               :max="100"
               size="small"
-              style="width: 130px"
+              class="filter-control filter-control--num"
               @update:value="onFilterChange"
             />
             <n-input-number
@@ -82,7 +82,7 @@
               :min="0"
               :max="100"
               size="small"
-              style="width: 130px"
+              class="filter-control filter-control--num"
               @update:value="onFilterChange"
             />
             <n-input-number
@@ -90,7 +90,7 @@
               placeholder="最少来源数"
               :min="0"
               size="small"
-              style="width: 130px"
+              class="filter-control filter-control--num"
               @update:value="onFilterChange"
             />
             <n-date-picker
@@ -99,7 +99,7 @@
               placeholder="发布起"
               size="small"
               clearable
-              style="width: 180px"
+              class="filter-control filter-control--date"
               @update:value="onFilterChange"
             />
             <n-date-picker
@@ -108,7 +108,7 @@
               placeholder="发布止"
               size="small"
               clearable
-              style="width: 180px"
+              class="filter-control filter-control--date"
               @update:value="onFilterChange"
             />
           </n-space>
@@ -128,14 +128,14 @@
           v-model:value="sortByModel"
           :options="sortFieldOptions"
           size="small"
-          style="width: 150px"
+          class="sort-control sort-control--by"
           @update:value="onSortChange"
         />
         <n-select
           v-model:value="sortOrderModel"
           :options="sortOrderOptions"
           size="small"
-          style="width: 100px"
+          class="sort-control sort-control--order"
           @update:value="onSortChange"
         />
       </n-space>
@@ -144,7 +144,7 @@
         v-model:value="pageSizeModel"
         :options="pageSizeOptions"
         size="small"
-        style="width: 110px"
+        class="sort-control sort-control--size"
         @update:value="onPageSizeChange"
       />
     </div>
@@ -501,6 +501,36 @@ onBeforeUnmount(() => {
   color: var(--text-color-3, #999);
 }
 
+/*
+ * 筛选/排序控件宽度统一通过 class 管理（不再用内联 style）。
+ * scoped class 直接作用于 Naive UI 组件根元素，无内联 style 冲突，
+ * 移动端用 media query 覆盖为 100%，根除裁切。
+ */
+.filter-control {
+  min-width: 0;
+}
+.filter-control--select {
+  width: 150px;
+}
+.filter-control--num {
+  width: 130px;
+}
+.filter-control--date {
+  width: 180px;
+}
+.sort-control {
+  min-width: 0;
+}
+.sort-control--by {
+  width: 150px;
+}
+.sort-control--order {
+  width: 100px;
+}
+.sort-control--size {
+  width: 110px;
+}
+
 .hotspots-list {
   display: flex;
   flex-direction: column;
@@ -529,17 +559,10 @@ onBeforeUnmount(() => {
     align-items: stretch;
   }
 
-  .sort-row :deep(.n-select) {
+  /* 移动端所有筛选/排序控件占满可用宽度，避免 390px 下被裁切 */
+  .filter-control,
+  .sort-control {
     width: 100% !important;
-  }
-
-  /* 筛选区控件：覆盖内联固定宽度，允许换行后占满可用宽度，避免横向溢出 */
-  .filter-card :deep(.n-input),
-  .filter-card :deep(.n-select),
-  .filter-card :deep(.n-input-number),
-  .filter-card :deep(.n-date-picker) {
-    width: 100% !important;
-    min-width: 0;
   }
 
   .hotspots-list {
@@ -551,5 +574,6 @@ onBeforeUnmount(() => {
     gap: 4px;
   }
 }
+
 
 </style>
