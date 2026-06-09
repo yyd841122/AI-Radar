@@ -33,6 +33,37 @@ FREQUENCY_MAP = {
 SCHEDULER_DB_URL = "sqlite:///data/scheduler.db"
 
 
+async def execute_subscription_scan(subscription_id: uuid.UUID) -> None:
+    """执行订阅扫描任务（模块级函数，可序列化）。
+
+    这是 APScheduler Job 的 callable，必须是模块级函数才能被 pickle 序列化。
+
+    Args:
+        subscription_id: 订阅 ID
+    """
+    logger.info("Executing scheduled scan for subscription: %s", subscription_id)
+
+    # 需要创建新的数据库会话
+    from app.db.session import get_session_factory
+
+    async_session_maker = get_session_factory()
+
+    async with async_session_maker() as session:
+        orchestrator = ScanOrchestrator(session)
+        try:
+            # 调用现有的 trigger_scan
+            await orchestrator.trigger_scan(subscription_id)
+            logger.info("Scheduled scan completed for subscription: %s", subscription_id)
+        except Exception as e:
+            # 记录错误但不抛出异常（避免影响其他任务）
+            logger.error(
+                "Scheduled scan failed for subscription: %s, error: %s",
+                subscription_id,
+                str(e),
+                exc_info=True,
+            )
+
+
 class SchedulerService:
     """定时扫描调度服务。"""
 
@@ -150,9 +181,9 @@ class SchedulerService:
                 scan_frequency,
             )
         else:
-            # 添加新任务
+            # 添加新任务（使用模块级函数以确保可序列化）
             self.scheduler.add_job(
-                self._execute_scan,
+                execute_subscription_scan,
                 trigger=IntervalTrigger(minutes=minutes, timezone=UTC),
                 id=job_id,
                 args=[subscription_id],
@@ -171,34 +202,6 @@ class SchedulerService:
         if job:
             self.scheduler.remove_job(job_id)
             logger.debug("Removed job for subscription: %s", subscription_id)
-
-    async def _execute_scan(self, subscription_id: uuid.UUID) -> None:
-        """执行扫描任务（由调度器调用）。
-
-        Args:
-            subscription_id: 订阅 ID
-        """
-        logger.info("Executing scheduled scan for subscription: %s", subscription_id)
-
-        # 需要创建新的数据库会话
-        from app.db.session import get_session_factory
-
-        async_session_maker = get_session_factory()
-
-        async with async_session_maker() as session:
-            orchestrator = ScanOrchestrator(session)
-            try:
-                # 调用现有的 trigger_scan
-                await orchestrator.trigger_scan(subscription_id)
-                logger.info("Scheduled scan completed for subscription: %s", subscription_id)
-            except Exception as e:
-                # 记录错误但不抛出异常（避免影响其他任务）
-                logger.error(
-                    "Scheduled scan failed for subscription: %s, error: %s",
-                    subscription_id,
-                    str(e),
-                    exc_info=True,
-                )
 
     def get_status(self) -> dict:
         """获取调度器状态。

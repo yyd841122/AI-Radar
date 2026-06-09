@@ -18,6 +18,7 @@ from app.repositories.subscription import SubscriptionRepository
 from app.services.scheduler_service import (
     FREQUENCY_MAP,
     SchedulerService,
+    execute_subscription_scan,
     get_scheduler_service,
     set_scheduler_service,
 )
@@ -414,7 +415,8 @@ class TestExecution:
 
                 mock_get_factory.return_value = mock_factory
 
-                await scheduler._execute_scan(enabled_subscription.id)
+                # 调用模块级函数（不再是实例方法）
+                await execute_subscription_scan(enabled_subscription.id)
 
                 # 验证 orchestrator 被调用
                 mock_orchestrator.trigger_scan.assert_called_once_with(
@@ -446,8 +448,8 @@ class TestExecution:
 
                 mock_get_factory.return_value = mock_factory
 
-                # 不应抛出异常
-                await scheduler._execute_scan(enabled_subscription.id)
+                # 不应抛出异常（调用模块级函数）
+                await execute_subscription_scan(enabled_subscription.id)
 
                 # 验证逻辑：不因任务失败而停止
                 assert True  # 到这里说明没有抛出异常
@@ -478,9 +480,9 @@ class TestExecution:
 
                 mock_get_factory.return_value = mock_factory
 
-                # 多次调用
-                await scheduler._execute_scan(enabled_subscription.id)
-                await scheduler._execute_scan(enabled_subscription.id)
+                # 多次调用模块级函数
+                await execute_subscription_scan(enabled_subscription.id)
+                await execute_subscription_scan(enabled_subscription.id)
 
                 # 两次都应调用 orchestrator
                 assert mock_orchestrator.trigger_scan.call_count == 2
