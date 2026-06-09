@@ -388,4 +388,31 @@ function openUrl(url: string) {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+
+/* 移动端：来源 header / 评分原因行竖排，meta-grid 单列，防止窄屏挤压溢出 */
+@media (max-width: 767px) {
+  .detail-source-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .detail-reason {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .detail-reason__value {
+    text-align: left;
+  }
+
+  .detail-meta-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .detail-match-scores {
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+}
+
 </style>

@@ -17,6 +17,8 @@ body {
     'Helvetica Neue',
     Arial,
     sans-serif;
+  /* 兜底：防止任何子元素意外导致横向滚动 */
+  overflow-x: hidden;
 }
 
 #app {

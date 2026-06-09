@@ -532,5 +532,24 @@ onBeforeUnmount(() => {
   .sort-row :deep(.n-select) {
     width: 100% !important;
   }
+
+  /* 筛选区控件：覆盖内联固定宽度，允许换行后占满可用宽度，避免横向溢出 */
+  .filter-card :deep(.n-input),
+  .filter-card :deep(.n-select),
+  .filter-card :deep(.n-input-number),
+  .filter-card :deep(.n-date-picker) {
+    width: 100% !important;
+    min-width: 0;
+  }
+
+  .hotspots-list {
+    min-width: 0;
+  }
+
+  .hotspots-pagination {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
 }
+
 </style>

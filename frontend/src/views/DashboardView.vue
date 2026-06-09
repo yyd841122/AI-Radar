@@ -7,7 +7,7 @@
             <n-text>项目：{{ healthStore.healthData?.service || 'AI Hot Radar' }}</n-text>
             <n-text>版本：{{ healthStore.healthData?.version || '0.1.0' }}</n-text>
             <n-text>环境：{{ healthStore.healthData?.environment || 'Not available yet' }}</n-text>
-            <n-text>MVP 状态：开发中 (T002 骨架初始化)</n-text>
+            <n-text>MVP 状态：开发中（热点采集与查询已接入）</n-text>
           </n-space>
         </n-card>
       </n-gi>
@@ -34,9 +34,9 @@
       <n-gi span="2" sm="1">
         <n-card title="数据源状态" size="small">
           <n-space vertical>
-            <n-text depth="3">TwitterAPI.io — Not configured</n-text>
-            <n-text depth="3">Hacker News — Not available yet</n-text>
-            <n-text depth="3">RSS / Atom — Not available yet</n-text>
+            <n-text depth="3">TwitterAPI.io — 已接入</n-text>
+            <n-text depth="3">Hacker News — 已接入</n-text>
+            <n-text depth="3">RSS / Atom — 已接入</n-text>
           </n-space>
         </n-card>
       </n-gi>
@@ -267,9 +267,19 @@ onBeforeUnmount(() => {
   cursor: pointer;
   font-weight: 600;
   color: var(--primary-color, #18a058);
+  /* 长标题（含中文/英文）在窄屏正常换行，不撑破卡片 */
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .summary-item-title:hover {
   text-decoration: underline;
+}
+
+/* 移动端：统计与列表更紧凑，不横向溢出 */
+@media (max-width: 767px) {
+  .dashboard {
+    max-width: 100%;
+  }
 }
 </style>
