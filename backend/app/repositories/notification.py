@@ -24,9 +24,9 @@ class NotificationRepository:
         self,
         notification_rule_id: uuid.UUID,
         subscription_id: uuid.UUID,
-        channel: NotificationChannel,
-        idempotency_key: str,
         hotspot_event_id: uuid.UUID | None = None,
+        channel: NotificationChannel = NotificationChannel.FEISHU_BOT,
+        idempotency_key: str = "",
     ) -> NotificationDelivery:
         """创建通知投递记录。
 

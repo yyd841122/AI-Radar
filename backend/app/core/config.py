@@ -55,10 +55,15 @@ class Settings(BaseSettings):
     FEISHU_MAX_RETRIES: int = 2
 
     # Email 通知
+    EMAIL_ENABLED: bool = False
     EMAIL_HOST: str = ""
     EMAIL_PORT: int = 587
     EMAIL_USERNAME: str = ""
     EMAIL_PASSWORD: str = ""
+    EMAIL_FROM_EMAIL: str = ""
+    EMAIL_FROM_NAME: str = "AI Hot Radar"
+    EMAIL_USE_TLS: bool = True
+    EMAIL_TIMEOUT_SECONDS: int = 10
 
 
 _settings: Settings | None = None
