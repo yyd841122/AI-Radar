@@ -50,6 +50,9 @@ class Settings(BaseSettings):
 
     # 飞书通知
     FEISHU_WEBHOOK_URL: str = ""
+    FEISHU_WEBHOOK_SECRET: str = ""
+    FEISHU_TIMEOUT_SECONDS: int = 10
+    FEISHU_MAX_RETRIES: int = 2
 
     # Email 通知
     EMAIL_HOST: str = ""

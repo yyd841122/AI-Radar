@@ -1,11 +1,11 @@
 """AI Hot Radar - Scan Executor
 
-统一扫描执行器：协调 Adapter fetch → RawContent 入库 → EventMerger → SourceCursor 更新 → ScanRun 状态记录。
+统一扫描执行器：协调 Adapter fetch → RawContent 入库 → EventMerger → SourceCursor 更新 → ScanRun 状态记录 → 通知发送。
 """
 
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -20,6 +20,7 @@ from app.repositories.scan_run import ScanRunRepository
 from app.repositories.source_cursor import SourceCursorRepository
 from app.services.event_merger import EventMerger
 from app.services.hotspot_scorer import HotspotScorer
+from app.services.notification_service import NotificationService
 from app.sources.registry import get_adapter
 from app.sources.types import CursorInfo, FetchRequest, FetchResult, SourceInfo
 
@@ -52,6 +53,11 @@ class ScanEventResult:
     events_scored: int = 0
     event_score_failed: int = 0
     matches_scored: int = 0
+    # 通知统计
+    notifications_sent: int = 0
+    notifications_failed: int = 0
+    notifications_skipped: int = 0
+    affected_event_ids: list[uuid.UUID] = field(default_factory=list)
 
     def add(self, other: EventProcessingResult) -> None:
         self.events_created += other.events_created
@@ -61,7 +67,13 @@ class ScanEventResult:
         self.subscription_matches_created += other.subscription_matches_created
         self.events_scored += other.events_scored
         self.event_score_failed += other.event_score_failed
-        self.matches_scored += other.matches_scored
+        self.matches_scored += getattr(other, 'matches_scored', 0)
+
+    def add_notification_stats(self, stats: dict[str, Any]) -> None:
+        """添加通知统计。"""
+        self.notifications_sent += stats.get("notifications_sent", 0)
+        self.notifications_failed += stats.get("notifications_failed", 0)
+        self.notifications_skipped += stats.get("notifications_skipped", 0)
 
 
 class FetchPersistResult:
@@ -149,11 +161,16 @@ class ScanExecutor:
 
                 # 对本次新增 RawContent 执行 EventMerger
                 ep_result = EventProcessingResult()
+                affected_ids = []
                 if fp_result.inserted_count > 0 and fp_result.inserted_raw_ids:
-                    ep_result = await self._merge_events(
+                    ep_result, affected_ids = await self._merge_events(
                         subscription_id=subscription_id,
                         inserted_raw_ids=fp_result.inserted_raw_ids,
                     )
+                    # 记录受影响的事件 ID（去重）
+                    for eid in affected_ids:
+                        if eid not in scan_event_result.affected_event_ids:
+                            scan_event_result.affected_event_ids.append(eid)
 
                 scan_event_result.add(ep_result)
 
@@ -175,11 +192,12 @@ class ScanExecutor:
             except Exception as e:
                 error_code = getattr(e, "code", "unknown")
                 error_message = str(e)[:500]
-                logger.warning(
-                    "Source run %s for source %s failed: %s",
+                logger.exception(
+                    "Source run %s for source %s failed: %s, error: %s",
                     source_run.id,
                     source_info.code,
                     error_code,
+                    str(e),
                 )
                 await self.scan_run_repo.update_source_run_failed(
                     source_run_id=source_run.id,
@@ -194,8 +212,16 @@ class ScanExecutor:
         scan_run.events_created = scan_event_result.events_created
         await self.session.flush()
 
-        # 5. Commit
+        # 5. Commit（确保事务提交后再发送通知）
         await self.session.commit()
+
+        # 6. 发送即时通知（独立于扫描事务）
+        if scan_event_result.affected_event_ids:
+            await self._send_notifications(
+                subscription_id=subscription_id,
+                event_ids=scan_event_result.affected_event_ids,
+                scan_event_result=scan_event_result,
+            )
 
         return scan_run, scan_event_result
 
@@ -270,12 +296,17 @@ class ScanExecutor:
         self,
         subscription_id: uuid.UUID,
         inserted_raw_ids: list[uuid.UUID],
-    ) -> EventProcessingResult:
-        """对新增 RawContent 执行 EventMerger 和 HotspotScorer。"""
+    ) -> tuple[EventProcessingResult, list[uuid.UUID]]:
+        """对新增 RawContent 执行 EventMerger 和 HotspotScorer。
+
+        Returns:
+            (处理结果, 受影响的事件 ID 列表)
+        """
         result = EventProcessingResult()
+        affected_event_ids: list[uuid.UUID] = []
 
         if not inserted_raw_ids:
-            return result
+            return result, affected_event_ids
 
         try:
             # 查询 RawContent 对象
@@ -284,7 +315,7 @@ class ScanExecutor:
             raw_contents = list(rows.scalars().all())
 
             if not raw_contents:
-                return result
+                return result, affected_event_ids
 
             merger = EventMerger(self.session)
             batch = await merger.merge_batch(raw_contents, subscription_id)
@@ -308,11 +339,14 @@ class ScanExecutor:
                 if mr.event:
                     affected_event_ids.add(mr.event.id)
 
+            # 转换为列表
+            result_affected_ids = list(affected_event_ids)
+
             # 对受影响的事件进行评分
-            if affected_event_ids:
+            if result_affected_ids:
                 await self._score_events(
                     subscription_id=subscription_id,
-                    event_ids=list(affected_event_ids),
+                    event_ids=result_affected_ids,
                     result=result,
                 )
 
@@ -323,7 +357,7 @@ class ScanExecutor:
             )
             result.event_merge_failed = len(inserted_raw_ids)
 
-        return result
+        return result, result_affected_ids
 
     async def _score_events(
         self,
@@ -388,3 +422,52 @@ class ScanExecutor:
             last_item_timestamp=last_timestamp,
             last_external_id=external_id,
         )
+
+    async def _send_notifications(
+        self,
+        subscription_id: uuid.UUID,
+        event_ids: list[uuid.UUID],
+        scan_event_result: ScanEventResult,
+    ) -> None:
+        """发送即时通知。
+
+        通知失败不会影响扫描结果，只会记录日志。
+
+        Args:
+            subscription_id: 订阅 ID
+            event_ids: 受影响的事件 ID 列表
+            scan_event_result: 扫描结果（用于记录通知统计）
+        """
+        if not event_ids:
+            return
+
+        try:
+            # 创建新的 session 用于通知（避免与扫描 session 冲突）
+            from app.db.session import get_session_factory
+
+            async_session_maker = get_session_factory()
+
+            async with async_session_maker() as notification_session:
+                notification_service = NotificationService(notification_session)
+                stats = await notification_service.send_immediate_notifications(
+                    subscription_id=subscription_id,
+                    event_ids=event_ids,
+                )
+                # 更新统计
+                scan_event_result.add_notification_stats(stats)
+
+                logger.info(
+                    "Notification stats for subscription %s: sent=%d, failed=%d, skipped=%d",
+                    subscription_id,
+                    stats.get("notifications_sent", 0),
+                    stats.get("notifications_failed", 0),
+                    stats.get("notifications_skipped", 0),
+                )
+
+        except Exception as e:
+            logger.exception(
+                "Failed to send notifications for subscription %s: %s",
+                subscription_id,
+                str(e),
+            )
+            # 不影响扫描结果

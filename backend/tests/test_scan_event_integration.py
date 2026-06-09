@@ -347,7 +347,13 @@ async def _create_source(
 
 
 def _source_info(source: DataSource) -> SourceInfo:
-    return SourceInfo(id=source.id, code=source.code, name=source.name, source_type=source.source_type.value)
+    return SourceInfo(
+        id=source.id,
+        code=source.code,
+        name=source.name,
+        source_type=source.source_type.value,
+        configuration=source.configuration,
+    )
 
 
 # ============================================================

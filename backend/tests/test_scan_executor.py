@@ -205,6 +205,7 @@ def _source_info(source: DataSource) -> SourceInfo:
         code=source.code,
         name=source.name,
         source_type=source.source_type.value,
+        configuration=source.configuration,
     )
 
 
