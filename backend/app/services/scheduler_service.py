@@ -5,7 +5,7 @@
 
 import logging
 import uuid
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 # 任务 ID 前缀
 JOB_PREFIX = "subscription_scan"
+REPORT_JOB_PREFIX = "subscription_report"
 
 # 扫描频率映射（分钟）
 FREQUENCY_MAP = {
@@ -58,6 +59,78 @@ async def execute_subscription_scan(subscription_id: uuid.UUID) -> None:
             # 记录错误但不抛出异常（避免影响其他任务）
             logger.error(
                 "Scheduled scan failed for subscription: %s, error: %s",
+                subscription_id,
+                str(e),
+                exc_info=True,
+            )
+
+
+async def execute_scheduled_daily_report(subscription_id: uuid.UUID) -> None:
+    """执行订阅日报生成和发送任务（模块级函数，可序列化）。
+
+    这是 APScheduler Job 的 callable，必须是模块级函数才能被 pickle 序列化。
+
+    Args:
+        subscription_id: 订阅 ID
+    """
+    logger.info("Executing scheduled daily report for subscription: %s", subscription_id)
+
+    from app.db.session import get_session_factory
+    from app.models.subscription import Subscription
+    from app.schemas.report import ReportGenerateRequest
+    from app.models.enums import ReportType
+    from app.services.notification_service import NotificationService
+
+    async_session_maker = get_session_factory()
+
+    async with async_session_maker() as session:
+        try:
+            # 1. 检查订阅是否存在并启用
+            subscription = await session.get(Subscription, subscription_id)
+            if not subscription or not subscription.enabled:
+                logger.debug(
+                    "Subscription %s not found or disabled, skipping daily report",
+                    subscription_id,
+                )
+                return
+
+            # 2. 生成日报（使用稳定的秒级时间边界）
+            from app.services.report_service import ReportService
+            report_service = ReportService(session)
+
+            now = datetime.now(UTC)
+            window_end = now.replace(microsecond=0)
+            window_start = window_end - timedelta(hours=24)
+
+            request = ReportGenerateRequest(
+                subscription_id=subscription_id,
+                report_type=ReportType.DAILY,
+                window_start=window_start,
+                window_end=window_end,
+            )
+
+            report_response = await report_service.generate_report(request)
+            logger.info(
+                "Daily report generated for subscription: %s, report_id: %s",
+                subscription_id,
+                report_response.id,
+            )
+
+            # 3. 发送通知（通过 NotificationService）
+            notification_service = NotificationService(session)
+            await notification_service.send_scheduled_report_notification(
+                subscription_id=subscription_id,
+                report_id=report_response.id,
+            )
+
+            logger.info(
+                "Scheduled daily report completed for subscription: %s",
+                subscription_id,
+            )
+        except Exception as e:
+            # 记录安全摘要，不暴露敏感信息
+            logger.error(
+                "Scheduled daily report failed for subscription: %s, error: %s",
                 subscription_id,
                 str(e),
                 exc_info=True,
@@ -109,23 +182,38 @@ class SchedulerService:
 
         # 获取调度器中的现有任务
         existing_jobs = self.scheduler.get_jobs()
-        existing_job_ids = {job.id for job in existing_jobs if job.id and job.id.startswith(JOB_PREFIX)}
+        existing_scan_job_ids = {job.id for job in existing_jobs if job.id and job.id.startswith(JOB_PREFIX)}
+        existing_report_job_ids = {job.id for job in existing_jobs if job.id and job.id.startswith(REPORT_JOB_PREFIX)}
 
         # 为启用订阅创建任务
         for sub in enabled_subs:
             await self.add_or_update_subscription_job(sub.id, sub.scan_frequency)
+            await self.add_or_update_daily_report_job(sub.id)
 
         # 清理残留任务（已禁用或删除的订阅）
-        for job_id in existing_job_ids:
+        for job_id in existing_scan_job_ids:
             # 从 job_id 提取 subscription_id
             try:
                 sub_id_str = job_id.replace(f"{JOB_PREFIX}:", "")
                 sub_uuid = uuid.UUID(sub_id_str)
                 if sub_uuid not in enabled_ids:
                     self.remove_subscription_job(sub_uuid)
-                    logger.info("Removed stale job for subscription: %s", sub_uuid)
+                    logger.info("Removed stale scan job for subscription: %s", sub_uuid)
             except (ValueError, AttributeError):
                 # 无法解析的 job_id，跳过
+                continue
+
+        # 清理残留的日报任务
+        for job_id in existing_report_job_ids:
+            try:
+                # subscription_report:{subscription_id}:daily
+                parts = job_id.replace(f"{REPORT_JOB_PREFIX}:", "")
+                sub_id_str = parts.replace(":daily", "")
+                sub_uuid = uuid.UUID(sub_id_str)
+                if sub_uuid not in enabled_ids:
+                    self.remove_daily_report_job(sub_uuid)
+                    logger.info("Removed stale report job for subscription: %s", sub_uuid)
+            except (ValueError, AttributeError):
                 continue
 
         logger.info("Startup recovery completed. Active jobs: %d", len(self.scheduler.get_jobs()))
@@ -202,6 +290,95 @@ class SchedulerService:
         if job:
             self.scheduler.remove_job(job_id)
             logger.debug("Removed job for subscription: %s", subscription_id)
+
+    # ============================================================
+    # 日报 Job 管理
+    # ============================================================
+
+    def get_daily_report_job_id(self, subscription_id: uuid.UUID) -> str:
+        """生成稳定的日报任务 ID。
+
+        Args:
+            subscription_id: 订阅 ID
+
+        Returns:
+            日报任务 ID
+        """
+        return f"{REPORT_JOB_PREFIX}:{subscription_id}:daily"
+
+    async def add_or_update_daily_report_job(
+        self,
+        subscription_id: uuid.UUID,
+    ) -> None:
+        """为订阅添加或更新日报定时任务（每天执行一次）。
+
+        Args:
+            subscription_id: 订阅 ID
+        """
+        job_id = self.get_daily_report_job_id(subscription_id)
+
+        # 检查任务是否已存在
+        existing_job = self.scheduler.get_job(job_id)
+
+        if existing_job:
+            # 日报任务频率固定，不需要更新
+            logger.debug(
+                "Daily report job already exists for subscription: %s",
+                subscription_id,
+            )
+        else:
+            # 添加新任务（每天执行一次，使用模块级函数以确保可序列化）
+            self.scheduler.add_job(
+                execute_scheduled_daily_report,
+                trigger=IntervalTrigger(minutes=24 * 60, timezone=UTC),
+                id=job_id,
+                args=[subscription_id],
+                replace_existing=True,
+            )
+            logger.debug(
+                "Added daily report job for subscription: %s",
+                subscription_id,
+            )
+
+    def remove_daily_report_job(self, subscription_id: uuid.UUID) -> None:
+        """移除订阅的日报定时任务。
+
+        Args:
+            subscription_id: 订阅 ID
+        """
+        job_id = self.get_daily_report_job_id(subscription_id)
+        job = self.scheduler.get_job(job_id)
+        if job:
+            self.scheduler.remove_job(job_id)
+            logger.debug("Removed daily report job for subscription: %s", subscription_id)
+
+    def get_daily_report_job_status(self, subscription_id: uuid.UUID) -> dict | None:
+        """获取订阅的日报任务状态。
+
+        Args:
+            subscription_id: 订阅 ID
+
+        Returns:
+            任务状态字典，如果任务不存在则返回 None
+        """
+        job_id = self.get_daily_report_job_id(subscription_id)
+        job = self.scheduler.get_job(job_id)
+        if not job:
+            return None
+
+        # next_run_time 可能不存在（调度器未启动）
+        next_run = None
+        if hasattr(job, "next_run_time") and job.next_run_time:
+            next_run = job.next_run_time.isoformat()
+
+        return {
+            "job_id": job.id,
+            "subscription_id": str(subscription_id),
+            "registered": True,
+            "next_run_time": next_run,
+            "frequency": "24h",
+            "enabled": True,
+        }
 
     def get_status(self) -> dict:
         """获取调度器状态。

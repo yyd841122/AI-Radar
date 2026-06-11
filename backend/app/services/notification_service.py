@@ -311,17 +311,21 @@ class NotificationService:
     async def _send_single_notification(
         self,
         subscription: Subscription,
-        event: HotspotEvent,
-        rule: NotificationRule,
-        idempotency_key: str,
+        event: HotspotEvent | None = None,
+        report=None,
+        rule: NotificationRule | None = None,
+        idempotency_key: str = "",
+        report_id: uuid.UUID | None = None,
     ) -> bool:
         """发送单个通知。
 
         Args:
             subscription: 订阅
-            event: 热点事件
+            event: 热点事件（可选，用于即时通知）
+            report: 报告对象（可选，用于日报通知）
             rule: 通知规则
             idempotency_key: 幂等键
+            report_id: 报告 ID（用于日报通知）
 
         Returns:
             是否成功
@@ -330,9 +334,10 @@ class NotificationService:
         delivery = await self.notification_repo.create_delivery(
             notification_rule_id=rule.id,
             subscription_id=subscription.id,
-            hotspot_event_id=event.id,
+            hotspot_event_id=event.id if event else None,
             channel=rule.channel,
             idempotency_key=idempotency_key,
+            report_id=report_id,
         )
         await self.session.flush()
 
@@ -340,8 +345,10 @@ class NotificationService:
         send_result = None
 
         if rule.channel == NotificationChannel.FEISHU_BOT:
-            # 构建飞书消息
-            title, content, links = self._build_feishu_message(subscription, event)
+            if report:
+                title, content, links = self._build_feishu_report_message(subscription, report)
+            else:
+                title, content, links = self._build_feishu_message(subscription, event)
             send_result = await self.feishu_client.send(
                 title=title,
                 content=content,
@@ -350,19 +357,28 @@ class NotificationService:
             )
 
         elif rule.channel == NotificationChannel.EMAIL:
-            # 构建邮件消息
-            subject, text_content, html_content = self._build_email_message(
-                subscription, event
-            )
-            # 使用订阅名称作为收件人（实际环境需要订阅包含 email 字段）
-            # 这里暂时使用 from_email 作为收件人进行测试
-            to_email = getattr(subscription, "email", None) or self.email_client.from_email
-            send_result = await self.email_client.send(
-                to_email=to_email,
-                subject=subject,
-                text_content=text_content,
-                html_content=html_content,
-            )
+            if report:
+                subject, text_content, html_content = self._build_email_report_message(
+                    subscription, report
+                )
+                to_email = getattr(subscription, "email", None) or self.email_client.from_email
+                send_result = await self.email_client.send(
+                    to_email=to_email,
+                    subject=subject,
+                    text_content=text_content,
+                    html_content=html_content,
+                )
+            else:
+                subject, text_content, html_content = self._build_email_message(
+                    subscription, event
+                )
+                to_email = getattr(subscription, "email", None) or self.email_client.from_email
+                send_result = await self.email_client.send(
+                    to_email=to_email,
+                    subject=subject,
+                    text_content=text_content,
+                    html_content=html_content,
+                )
 
         # 3. 更新发送结果
         if send_result and send_result.success:
@@ -371,11 +387,10 @@ class NotificationService:
                 provider_message_id=send_result.provider_message_id,
             )
             logger.info(
-                "Notification sent successfully: delivery_id=%s, channel=%s, subscription=%s, event=%s",
+                "Notification sent successfully: delivery_id=%s, channel=%s, subscription=%s",
                 delivery.id,
                 rule.channel,
                 subscription.id,
-                event.id,
             )
             return True
         else:
@@ -391,14 +406,372 @@ class NotificationService:
                 error_message=error_message,
             )
             logger.warning(
-                "Notification failed: delivery_id=%s, channel=%s, subscription=%s, event=%s, error=%s",
+                "Notification failed: delivery_id=%s, channel=%s, subscription=%s, error=%s",
                 delivery.id,
                 rule.channel,
                 subscription.id,
-                event.id,
                 error_code,
             )
             return False
+
+    def _generate_report_idempotency_key(
+        self,
+        subscription_id: uuid.UUID,
+        report_id: uuid.UUID,
+        channel: NotificationChannel = NotificationChannel.FEISHU_BOT,
+    ) -> str:
+        """生成日报通知的幂等键。
+
+        Args:
+            subscription_id: 订阅 ID
+            report_id: 报告 ID
+            channel: 通知渠道
+
+        Returns:
+            幂等键字符串
+        """
+        channel_prefix = {
+            NotificationChannel.FEISHU_BOT: "feishu_report",
+            NotificationChannel.EMAIL: "email_report",
+        }
+        prefix = channel_prefix.get(channel, "report")
+        return f"{prefix}:{subscription_id}:{report_id}"
+
+    async def send_scheduled_report_notification(
+        self,
+        subscription_id: uuid.UUID,
+        report_id: uuid.UUID,
+    ) -> dict[str, Any]:
+        """为日报发送通知。
+
+        流程：
+        1. 检查订阅是否存在并启用
+        2. 查询所有启用的 SCHEDULED 通知规则（飞书和邮件）
+        3. 检查空日报是否跳过（遵循 send_empty_report 配置）
+        4. 对每个渠道发送通知
+        5. 记录发送结果
+
+        Args:
+            subscription_id: 订阅 ID
+            report_id: 报告 ID
+
+        Returns:
+            统计字典
+        """
+        from app.models.report import Report
+
+        stats = {
+            "notifications_sent": 0,
+            "notifications_failed": 0,
+            "notifications_skipped": 0,
+        }
+
+        # 1. 检查订阅
+        subscription = await self.session.get(Subscription, subscription_id)
+        if not subscription or not subscription.enabled:
+            logger.debug("Subscription %s not found or disabled", subscription_id)
+            return stats
+
+        # 查询订阅的 SCHEDULED 通知规则
+        from sqlalchemy import select
+        stmt = select(NotificationRule).where(
+            NotificationRule.subscription_id == subscription_id,
+            NotificationRule.enabled == True,
+            NotificationRule.delivery_type == DeliveryType.SCHEDULED,
+        )
+        result = await self.session.execute(stmt)
+        scheduled_rules = list(result.scalars().all())
+
+        # 2. 查询报告
+        report = await self.session.get(Report, report_id)
+        if not report:
+            logger.warning("Report %s not found for notification", report_id)
+            return stats
+
+        # 3. 确定是否发送空日报（任一规则允许则发送）
+        send_empty = any(rule.send_empty_report for rule in scheduled_rules) if scheduled_rules else True
+
+        if not scheduled_rules:
+            logger.debug(
+                "No active scheduled notification rules for subscription %s",
+                subscription_id,
+            )
+            return stats
+
+        # 检查客户端是否启用
+        feishu_enabled = self.feishu_client.enabled
+        email_enabled = self.email_client.enabled
+
+        feishu_rules = [r for r in scheduled_rules if r.channel == NotificationChannel.FEISHU_BOT]
+        email_rules = [r for r in scheduled_rules if r.channel == NotificationChannel.EMAIL]
+
+        # 如果飞书规则存在但客户端未启用，跳过飞书
+        if feishu_rules and not feishu_enabled:
+            logger.debug("Feishu rules exist but client not enabled")
+            feishu_rules = []
+
+        # 如果邮件规则存在但客户端未启用，跳过邮件
+        if email_rules and not email_enabled:
+            logger.debug("Email rules exist but client not enabled")
+            email_rules = []
+
+        # 如果没有可用的渠道，全部跳过
+        if not feishu_rules and not email_rules:
+            stats["notifications_skipped"] = len(scheduled_rules)
+            return stats
+
+        # 4. 检查是否为空日报且配置为跳过
+        if report.item_count == 0 and not send_empty:
+            logger.debug(
+                "Empty report %s skipped due to send_empty_report=False",
+                report_id,
+            )
+            stats["notifications_skipped"] = len(scheduled_rules)
+            return stats
+
+        # 5. 发送飞书通知
+        for rule in feishu_rules:
+            idempotency_key = self._generate_report_idempotency_key(
+                subscription_id, report_id, NotificationChannel.FEISHU_BOT
+            )
+
+            existing = await self.notification_repo.get_by_idempotency_key(idempotency_key)
+            if existing:
+                stats["notifications_skipped"] += 1
+                continue
+
+            send_result = await self._send_single_notification(
+                subscription=subscription,
+                report=report,
+                rule=rule,
+                idempotency_key=idempotency_key,
+                report_id=report_id,
+            )
+
+            if send_result:
+                stats["notifications_sent"] += 1
+            else:
+                stats["notifications_failed"] += 1
+
+        # 6. 发送邮件通知
+        for rule in email_rules:
+            idempotency_key = self._generate_report_idempotency_key(
+                subscription_id, report_id, NotificationChannel.EMAIL
+            )
+
+            existing = await self.notification_repo.get_by_idempotency_key(idempotency_key)
+            if existing:
+                stats["notifications_skipped"] += 1
+                continue
+
+            send_result = await self._send_single_notification(
+                subscription=subscription,
+                report=report,
+                rule=rule,
+                idempotency_key=idempotency_key,
+                report_id=report_id,
+            )
+
+            if send_result:
+                stats["notifications_sent"] += 1
+            else:
+                stats["notifications_failed"] += 1
+
+        # 提交事务，确保幂等键记录持久化
+        try:
+            await self.session.commit()
+        except Exception as e:
+            logger.exception("Failed to commit notification session: %s", e)
+
+        return stats
+
+    def _build_feishu_report_message(
+        self,
+        subscription: Subscription,
+        report,
+    ) -> tuple[str, str, list[dict[str, str]]]:
+        """构建飞书日报消息内容。
+
+        Args:
+            subscription: 订阅
+            report: 报告对象（包含 content JSON）
+
+        Returns:
+            (title, content, links)
+        """
+        import json
+
+        title = report.title or "每日热点汇总"
+        title = title[:MAX_TITLE_LENGTH]
+
+        # 解析 content JSON
+        content_data = None
+        if report.content:
+            try:
+                content_data = json.loads(report.content)
+            except Exception:
+                pass
+
+        # 构建正文
+        parts = [f"【订阅】{subscription.name}", ""]
+
+        if content_data:
+            stats = content_data.get("statistics", {})
+            window = content_data.get("window_start", ""), content_data.get("window_end", "")
+
+            parts.append(f"📅 时间范围: {window[0]} ~ {window[1]}")
+            parts.append("")
+            parts.append("## 📊 统计概览")
+            parts.append(f"- **热点总数**: {stats.get('total_count', 0)}")
+            parts.append(f"- **高优先级** (≥80): {stats.get('high_priority_count', 0)}")
+            parts.append(f"- **已确认**: {stats.get('confirmed_count', 0)}")
+            parts.append(f"- **官方来源数**: {stats.get('official_source_count', 0)}")
+            parts.append("")
+
+            # Top 热点
+            top_hotspots = content_data.get("top_hotspots", [])
+            if top_hotspots:
+                parts.append("## 🔥 Top 热点")
+                parts.append("")
+                for i, hs in enumerate(top_hotspots[:5], 1):
+                    parts.append(
+                        f"{i}. **{hs.get('title', 'N/A')}** "
+                        f"[优先级:{hs.get('priority_score', 0):.1f}]"
+                    )
+            else:
+                parts.append("## 🔥 热点列表")
+                parts.append("*本时段内无匹配热点*")
+        else:
+            parts.append(f"📊 热点总数: {report.item_count}")
+
+        content = "\n".join(parts)
+
+        # 从 content JSON 提取安全链接
+        links = []
+        if content_data:
+            for hs in content_data.get("top_hotspots", [])[:5]:
+                url = hs.get("primary_url")
+                if url and self._is_safe_url(url):
+                    links.append({
+                        "name": self._truncate_url(url),
+                        "url": url[:MAX_URL_LENGTH],
+                    })
+
+        return title, content, links
+
+    def _build_email_report_message(
+        self,
+        subscription: Subscription,
+        report,
+    ) -> tuple[str, str, str]:
+        """构建邮件日报消息内容。
+
+        Args:
+            subscription: 订阅
+            report: 报告对象（包含 content JSON）
+
+        Returns:
+            (subject, text_content, html_content)
+        """
+        import json
+
+        title = report.title or "每日热点汇总"
+        title = title[:MAX_TITLE_LENGTH]
+        subject = f"[{subscription.name}] {title}"
+
+        # 解析 content JSON
+        content_data = None
+        if report.content:
+            try:
+                content_data = json.loads(report.content)
+            except Exception:
+                pass
+
+        # 构建纯文本内容
+        text_lines = [f"订阅: {subscription.name}", ""]
+
+        if content_data:
+            stats = content_data.get("statistics", {})
+            window_start = content_data.get("window_start", "")
+            window_end = content_data.get("window_end", "")
+
+            text_lines.append(f"时间范围: {window_start} ~ {window_end}")
+            text_lines.append("")
+            text_lines.append("统计概览:")
+            text_lines.append(f"  - 热点总数: {stats.get('total_count', 0)}")
+            text_lines.append(f"  - 高优先级: {stats.get('high_priority_count', 0)}")
+            text_lines.append(f"  - 已确认: {stats.get('confirmed_count', 0)}")
+            text_lines.append(f"  - 官方来源: {stats.get('official_source_count', 0)}")
+            text_lines.append("")
+
+            # Top 热点
+            top_hotspots = content_data.get("top_hotspots", [])
+            if top_hotspots:
+                text_lines.append("Top 热点:")
+                for i, hs in enumerate(top_hotspots[:5], 1):
+                    text_lines.append(
+                        f"  {i}. {hs.get('title', 'N/A')} "
+                        f"[优先级:{hs.get('priority_score', 0):.1f}]"
+                    )
+                    if hs.get("primary_url"):
+                        text_lines.append(f"     {hs['primary_url']}")
+            else:
+                text_lines.append("本时段内无匹配热点")
+        else:
+            text_lines.append(f"热点总数: {report.item_count}")
+
+        text_content = "\n".join(text_lines)
+
+        # 构建 HTML 内容
+        html_lines = [
+            "<html><body>",
+            f"<h2>{html.escape(title)}</h2>",
+            f"<p><b>订阅:</b> {html.escape(subscription.name)}</p>",
+        ]
+
+        if content_data:
+            stats = content_data.get("statistics", {})
+            window_start = content_data.get("window_start", "")
+            window_end = content_data.get("window_end", "")
+
+            html_lines.extend([
+                f"<p><b>时间范围:</b> {html.escape(window_start)} ~ {html.escape(window_end)}</p>",
+                "<h3>统计概览</h3>",
+                "<table border='0' cellpadding='3'>",
+                f"<tr><td>热点总数:</td><td>{stats.get('total_count', 0)}</td></tr>",
+                f"<tr><td>高优先级:</td><td>{stats.get('high_priority_count', 0)}</td></tr>",
+                f"<tr><td>已确认:</td><td>{stats.get('confirmed_count', 0)}</td></tr>",
+                f"<tr><td>官方来源:</td><td>{stats.get('official_source_count', 0)}</td></tr>",
+                "</table>",
+            ])
+
+            top_hotspots = content_data.get("top_hotspots", [])
+            if top_hotspots:
+                html_lines.append("<h3>Top 热点</h3><ol>")
+                for hs in top_hotspots[:5]:
+                    hs_title = html.escape(hs.get("title", "N/A"))
+                    hs_priority = hs.get("priority_score", 0)
+                    hs_url = hs.get("primary_url", "")
+                    if hs_url and self._is_safe_url(hs_url):
+                        safe_url = html.escape(hs_url[:MAX_URL_LENGTH])
+                        html_lines.append(
+                            f"<li><b>{hs_title}</b> [优先级:{hs_priority:.1f}]<br/>"
+                            f"<a href='{safe_url}'>{safe_url}</a></li>"
+                        )
+                    else:
+                        html_lines.append(
+                            f"<li><b>{hs_title}</b> [优先级:{hs_priority:.1f}]</li>"
+                        )
+                html_lines.append("</ol>")
+            else:
+                html_lines.append("<p>本时段内无匹配热点</p>")
+        else:
+            html_lines.append(f"<p>热点总数: {report.item_count}</p>")
+
+        html_lines.append("</body></html>")
+        html_content = "\n".join(html_lines)
+
+        return subject, text_content, html_content
 
     def _build_feishu_message(
         self,

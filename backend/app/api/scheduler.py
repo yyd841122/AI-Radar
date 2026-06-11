@@ -50,3 +50,28 @@ async def get_subscription_schedule(
             "frequency": None,
         }
     return status
+
+
+@router.get("/subscriptions/{subscription_id}/report-schedule")
+async def get_subscription_report_schedule(
+    subscription_id: str,
+    scheduler=Depends(_get_scheduler),
+):
+    """获取订阅的日报调度状态。
+
+    返回订阅的日报定时任务信息，如果任务不存在则返回 registered=false。
+    不返回任何密钥或收件地址。
+    """
+    from uuid import UUID
+
+    status = scheduler.get_daily_report_job_status(UUID(subscription_id))
+    if status is None:
+        return {
+            "job_id": None,
+            "subscription_id": subscription_id,
+            "registered": False,
+            "next_run_time": None,
+            "frequency": None,
+            "enabled": False,
+        }
+    return status

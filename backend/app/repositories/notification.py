@@ -25,6 +25,7 @@ class NotificationRepository:
         notification_rule_id: uuid.UUID,
         subscription_id: uuid.UUID,
         hotspot_event_id: uuid.UUID | None = None,
+        report_id: uuid.UUID | None = None,
         channel: NotificationChannel = NotificationChannel.FEISHU_BOT,
         idempotency_key: str = "",
     ) -> NotificationDelivery:
@@ -33,9 +34,10 @@ class NotificationRepository:
         Args:
             notification_rule_id: 通知规则 ID
             subscription_id: 订阅 ID
+            hotspot_event_id: 热点事件 ID（可选）
+            report_id: 报告 ID（可选，用于日报通知）
             channel: 通知渠道
             idempotency_key: 幂等键
-            hotspot_event_id: 热点事件 ID（可选）
 
         Returns:
             创建的 NotificationDelivery
@@ -44,6 +46,7 @@ class NotificationRepository:
             notification_rule_id=notification_rule_id,
             subscription_id=subscription_id,
             hotspot_event_id=hotspot_event_id,
+            report_id=report_id,
             channel=channel,
             status=NotificationDeliveryStatus.PENDING,
             attempt_count=0,
