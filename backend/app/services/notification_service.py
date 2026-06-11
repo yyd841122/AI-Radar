@@ -520,62 +520,65 @@ class NotificationService:
             stats["notifications_skipped"] = len(scheduled_rules)
             return stats
 
-        # 4. 检查是否为空日报且配置为跳过
-        if report.item_count == 0 and not send_empty:
+        # 4. 发送飞书通知（空日报遵循 feishu 规则的 send_empty_report）
+        feishu_send_empty = any(r.send_empty_report for r in feishu_rules) if feishu_rules else True
+        if report.item_count == 0 and not feishu_send_empty:
+            logger.debug("Empty report %s skipped by feishu (send_empty_report=False)", report_id)
+        elif feishu_rules:
+            for rule in feishu_rules:
+                idempotency_key = self._generate_report_idempotency_key(
+                    subscription_id, report_id, NotificationChannel.FEISHU_BOT
+                )
+
+                existing = await self.notification_repo.get_by_idempotency_key(idempotency_key)
+                if existing:
+                    stats["notifications_skipped"] += 1
+                    continue
+
+                send_result = await self._send_single_notification(
+                    subscription=subscription,
+                    report=report,
+                    rule=rule,
+                    idempotency_key=idempotency_key,
+                    report_id=report_id,
+                )
+
+                if send_result:
+                    stats["notifications_sent"] += 1
+                else:
+                    stats["notifications_failed"] += 1
+
+        # 6. 发送邮件通知（空日报遵循邮件规则的 send_empty_report）
+        email_send_empty = any(r.send_empty_report for r in email_rules) if email_rules else True
+        if report.item_count == 0 and not email_send_empty:
             logger.debug(
-                "Empty report %s skipped due to send_empty_report=False",
+                "Empty report %s skipped by email (send_empty_report=False)",
                 report_id,
             )
-            stats["notifications_skipped"] = len(scheduled_rules)
-            return stats
+            stats["notifications_skipped"] += len(email_rules)
+        elif email_rules:
+            for rule in email_rules:
+                idempotency_key = self._generate_report_idempotency_key(
+                    subscription_id, report_id, NotificationChannel.EMAIL
+                )
 
-        # 5. 发送飞书通知
-        for rule in feishu_rules:
-            idempotency_key = self._generate_report_idempotency_key(
-                subscription_id, report_id, NotificationChannel.FEISHU_BOT
-            )
+                existing = await self.notification_repo.get_by_idempotency_key(idempotency_key)
+                if existing:
+                    stats["notifications_skipped"] += 1
+                    continue
 
-            existing = await self.notification_repo.get_by_idempotency_key(idempotency_key)
-            if existing:
-                stats["notifications_skipped"] += 1
-                continue
+                send_result = await self._send_single_notification(
+                    subscription=subscription,
+                    report=report,
+                    rule=rule,
+                    idempotency_key=idempotency_key,
+                    report_id=report_id,
+                )
 
-            send_result = await self._send_single_notification(
-                subscription=subscription,
-                report=report,
-                rule=rule,
-                idempotency_key=idempotency_key,
-                report_id=report_id,
-            )
-
-            if send_result:
-                stats["notifications_sent"] += 1
-            else:
-                stats["notifications_failed"] += 1
-
-        # 6. 发送邮件通知
-        for rule in email_rules:
-            idempotency_key = self._generate_report_idempotency_key(
-                subscription_id, report_id, NotificationChannel.EMAIL
-            )
-
-            existing = await self.notification_repo.get_by_idempotency_key(idempotency_key)
-            if existing:
-                stats["notifications_skipped"] += 1
-                continue
-
-            send_result = await self._send_single_notification(
-                subscription=subscription,
-                report=report,
-                rule=rule,
-                idempotency_key=idempotency_key,
-                report_id=report_id,
-            )
-
-            if send_result:
-                stats["notifications_sent"] += 1
-            else:
-                stats["notifications_failed"] += 1
+                if send_result:
+                    stats["notifications_sent"] += 1
+                else:
+                    stats["notifications_failed"] += 1
 
         # 提交事务，确保幂等键记录持久化
         try:
@@ -590,7 +593,9 @@ class NotificationService:
         subscription: Subscription,
         report,
     ) -> tuple[str, str, list[dict[str, str]]]:
-        """构建飞书日报消息内容。
+        """构建飞书日报消息内容（纯文本，不含 Markdown）。
+
+        Feishu 不支持 Markdown，使用纯文本 + emoji。
 
         Args:
             subscription: 订阅
@@ -612,37 +617,37 @@ class NotificationService:
             except Exception:
                 pass
 
-        # 构建正文
+        # 构建正文（纯文本，无 Markdown 语法）
         parts = [f"【订阅】{subscription.name}", ""]
 
         if content_data:
             stats = content_data.get("statistics", {})
-            window = content_data.get("window_start", ""), content_data.get("window_end", "")
+            window_start = content_data.get("window_start", "")
+            window_end = content_data.get("window_end", "")
 
-            parts.append(f"📅 时间范围: {window[0]} ~ {window[1]}")
+            parts.append(f"时间范围: {window_start} ~ {window_end}")
             parts.append("")
-            parts.append("## 📊 统计概览")
-            parts.append(f"- **热点总数**: {stats.get('total_count', 0)}")
-            parts.append(f"- **高优先级** (≥80): {stats.get('high_priority_count', 0)}")
-            parts.append(f"- **已确认**: {stats.get('confirmed_count', 0)}")
-            parts.append(f"- **官方来源数**: {stats.get('official_source_count', 0)}")
+            parts.append("= 统计概览 =")
+            parts.append(f"  热点总数: {stats.get('total_count', 0)}")
+            parts.append(f"  高优先级(>=80): {stats.get('high_priority_count', 0)}")
+            parts.append(f"  已确认: {stats.get('confirmed_count', 0)}")
+            parts.append(f"  官方来源数: {stats.get('official_source_count', 0)}")
             parts.append("")
 
             # Top 热点
             top_hotspots = content_data.get("top_hotspots", [])
             if top_hotspots:
-                parts.append("## 🔥 Top 热点")
+                parts.append("= Top 热点 =")
                 parts.append("")
                 for i, hs in enumerate(top_hotspots[:5], 1):
                     parts.append(
-                        f"{i}. **{hs.get('title', 'N/A')}** "
+                        f"{i}. {hs.get('title', 'N/A')} "
                         f"[优先级:{hs.get('priority_score', 0):.1f}]"
                     )
             else:
-                parts.append("## 🔥 热点列表")
-                parts.append("*本时段内无匹配热点*")
+                parts.append("本时段内无匹配热点")
         else:
-            parts.append(f"📊 热点总数: {report.item_count}")
+            parts.append(f"热点总数: {report.item_count}")
 
         content = "\n".join(parts)
 
