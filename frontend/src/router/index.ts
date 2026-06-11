@@ -21,7 +21,7 @@ const router = createRouter({
     {
       path: '/reports',
       name: 'reports',
-      component: () => import('@/views/PlaceholderView.vue'),
+      component: () => import('@/views/ReportsView.vue'),
     },
     {
       path: '/sources',
