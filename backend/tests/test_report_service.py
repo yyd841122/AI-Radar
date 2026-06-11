@@ -573,7 +573,10 @@ async def test_report_sorting(db_session: AsyncSession):
     # 生成报告（使用明确的时间窗口以确保热点在范围内）
     service = ReportService(db_session)
     # 使用最晚的热点时间作为窗口结束点，确保所有热点在窗口内
-    window_end = max(h.first_published_at for h in hotspots) + timedelta(minutes=1)
+    # priorities 中的每个元素 (priority, confidence) 对应一个热点，按创建顺序 i=0,1,2
+    # first_published_at 分别为 now - 1h, now - 2h, now - 3h
+    latest_time = now - timedelta(hours=1)  # i=0 时最晚
+    window_end = latest_time + timedelta(minutes=1)
     window_start = window_end - timedelta(hours=24)
     request = ReportGenerateRequest(
         subscription_id=subscription.id,
