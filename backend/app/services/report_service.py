@@ -48,9 +48,17 @@ class ReportService:
         Returns:
             生成的报告
         """
-        # 1. 确定时间范围
-        window_end = request.window_end or datetime.now(UTC)
-        window_start = request.window_start or (window_end - timedelta(hours=DEFAULT_WINDOW_HOURS))
+        # 1. 确定时间范围（归一化默认时间到秒级精度，确保幂等性）
+        window_end = request.window_end
+        if window_end is None:
+            # 默认使用当前时间，归一化到秒（去掉微秒）
+            now = datetime.now(UTC)
+            window_end = now.replace(microsecond=0)
+
+        window_start = request.window_start
+        if window_start is None:
+            # 默认为 24 小时前
+            window_start = window_end - timedelta(hours=DEFAULT_WINDOW_HOURS)
 
         # 验证时间范围
         if window_start >= window_end:

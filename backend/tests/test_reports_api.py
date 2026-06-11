@@ -599,9 +599,18 @@ class TestReportSecurity:
             await _create_subscription_match(session, subscription.id, hotspot.id)
             await session.commit()
 
+        # 使用明确的时间窗口以确保热点在范围内
+        window_start = (now - timedelta(hours=24)).isoformat()
+        window_end = (now + timedelta(minutes=1)).isoformat()
+
         resp = await client.post(
             "/api/reports/generate",
-            json={"subscription_id": str(subscription.id), "report_type": "daily"},
+            json={
+                "subscription_id": str(subscription.id),
+                "report_type": "daily",
+                "window_start": window_start,
+                "window_end": window_end,
+            },
         )
         assert resp.status_code == 201
 

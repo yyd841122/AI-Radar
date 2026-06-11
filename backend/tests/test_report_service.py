@@ -136,11 +136,16 @@ async def test_generate_report_with_hotspots(db_session: AsyncSession):
 
     await db_session.commit()
 
-    # 6. 生成报告
+    # 6. 生成报告（使用明确的时间窗口以确保热点在范围内）
     service = ReportService(db_session)
+    # 使用热点时间作为窗口结束点，确保热点在窗口内
+    window_end = hotspot.first_published_at + timedelta(minutes=1)
+    window_start = window_end - timedelta(hours=24)
     request = ReportGenerateRequest(
         subscription_id=subscription.id,
         report_type=ReportType.DAILY,
+        window_start=window_start,
+        window_end=window_end,
     )
 
     report = await service.generate_report(request)
@@ -479,11 +484,16 @@ async def test_report_url_safety(db_session: AsyncSession):
 
     await db_session.commit()
 
-    # 生成报告
+    # 生成报告（使用明确的时间窗口以确保热点在范围内）
     service = ReportService(db_session)
+    # 使用热点时间作为窗口结束点，确保热点在窗口内
+    window_end = hotspot.first_published_at + timedelta(minutes=1)
+    window_start = window_end - timedelta(hours=24)
     request = ReportGenerateRequest(
         subscription_id=subscription.id,
         report_type=ReportType.DAILY,
+        window_start=window_start,
+        window_end=window_end,
     )
 
     report = await service.generate_report(request)
@@ -560,11 +570,16 @@ async def test_report_sorting(db_session: AsyncSession):
 
     await db_session.commit()
 
-    # 生成报告
+    # 生成报告（使用明确的时间窗口以确保热点在范围内）
     service = ReportService(db_session)
+    # 使用最晚的热点时间作为窗口结束点，确保所有热点在窗口内
+    window_end = max(h.first_published_at for h in hotspots) + timedelta(minutes=1)
+    window_start = window_end - timedelta(hours=24)
     request = ReportGenerateRequest(
         subscription_id=subscription.id,
         report_type=ReportType.DAILY,
+        window_start=window_start,
+        window_end=window_end,
     )
 
     report = await service.generate_report(request)
