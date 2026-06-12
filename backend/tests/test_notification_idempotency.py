@@ -156,6 +156,51 @@ async def test_idempotent_send_same_subscription_same_event(db_session: AsyncSes
 
         # 7. 第一次发送
         service1 = NotificationService(db_session)
+
+        # Mock config provider to provide a working feishu client
+        class MockConfigProvider:
+            def __init__(self, session):
+                pass
+
+            async def get_feishu_config(self):
+                from app.services.notification_config_provider import FeishuRuntimeConfig
+                return FeishuRuntimeConfig(
+                    enabled=True,
+                    webhook_url="https://open.feishu.cn/open-apis/bot/v2/hook/test",
+                    webhook_secret="test_secret",
+                    timeout_seconds=10,
+                    max_retries=2,
+                )
+
+            def create_feishu_client(self, config):
+                from app.services.feishu_notifier import FeishuClient
+                return FeishuClient(
+                    webhook_url=config.webhook_url,
+                    webhook_secret=config.webhook_secret,
+                    timeout=config.timeout_seconds,
+                    max_retries=config.max_retries,
+                )
+
+            async def get_email_config(self):
+                from app.services.notification_config_provider import EmailRuntimeConfig
+                return EmailRuntimeConfig(
+                    enabled=False,
+                    host="",
+                    port=587,
+                    username="",
+                    password="",
+                    from_email="",
+                    from_name="AI Hot Radar",
+                    use_tls=True,
+                    timeout_seconds=10,
+                )
+
+            def create_email_client(self, config):
+                from app.services.email_notifier import EmailClient
+                return EmailClient()
+
+        service1._config_provider = MockConfigProvider(db_session)
+
         stats1 = await service1.send_immediate_notifications(
             subscription_id=subscription.id,
             event_ids=[hotspot.id],
@@ -169,6 +214,7 @@ async def test_idempotent_send_same_subscription_same_event(db_session: AsyncSes
         # 8. 第二次发送（相同订阅和热点）
         # 使用相同的 session，模拟没有 commit 的情况
         service2 = NotificationService(db_session)
+        service2._config_provider = MockConfigProvider(db_session)
         stats2 = await service2.send_immediate_notifications(
             subscription_id=subscription.id,
             event_ids=[hotspot.id],
@@ -270,8 +316,51 @@ async def test_different_subscriptions_same_event(db_session: AsyncSession):
         async_mock_client.post = mock_post
         mock_client_class.return_value.__aenter__.return_value = async_mock_client
 
+        # Mock config provider
+        class MockConfigProvider:
+            def __init__(self, session):
+                pass
+
+            async def get_feishu_config(self):
+                from app.services.notification_config_provider import FeishuRuntimeConfig
+                return FeishuRuntimeConfig(
+                    enabled=True,
+                    webhook_url="https://open.feishu.cn/open-apis/bot/v2/hook/test",
+                    webhook_secret="test_secret",
+                    timeout_seconds=10,
+                    max_retries=2,
+                )
+
+            def create_feishu_client(self, config):
+                from app.services.feishu_notifier import FeishuClient
+                return FeishuClient(
+                    webhook_url=config.webhook_url,
+                    webhook_secret=config.webhook_secret,
+                    timeout=config.timeout_seconds,
+                    max_retries=config.max_retries,
+                )
+
+            async def get_email_config(self):
+                from app.services.notification_config_provider import EmailRuntimeConfig
+                return EmailRuntimeConfig(
+                    enabled=False,
+                    host="",
+                    port=587,
+                    username="",
+                    password="",
+                    from_email="",
+                    from_name="AI Hot Radar",
+                    use_tls=True,
+                    timeout_seconds=10,
+                )
+
+            def create_email_client(self, config):
+                from app.services.email_notifier import EmailClient
+                return EmailClient()
+
         # 第一个订阅发送
         service1 = NotificationService(db_session)
+        service1._config_provider = MockConfigProvider(db_session)
         stats1 = await service1.send_immediate_notifications(
             subscription_id=subs[0].id,
             event_ids=[hotspot.id],
@@ -279,6 +368,7 @@ async def test_different_subscriptions_same_event(db_session: AsyncSession):
 
         # 第二个订阅发送
         service2 = NotificationService(db_session)
+        service2._config_provider = MockConfigProvider(db_session)
         stats2 = await service2.send_immediate_notifications(
             subscription_id=subs[1].id,
             event_ids=[hotspot.id],

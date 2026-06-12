@@ -25,8 +25,7 @@ from app.models.hotspot_source import HotspotSource
 from app.models.notification import NotificationRule
 from app.models.subscription import Subscription
 from app.repositories.notification import NotificationRepository
-from app.services.email_notifier import EmailClient
-from app.services.feishu_notifier import FeishuClient
+from app.services.notification_config_provider import NotificationConfigProvider
 
 logger = logging.getLogger(__name__)
 
@@ -41,13 +40,34 @@ class NotificationService:
 
     负责检查通知规则、构建消息、调用飞书/邮件客户端、记录发送结果。
     支持飞书机器人和邮件两种渠道。
+
+    配置优先级：
+    1. SystemSetting 中的配置
+    2. 环境变量（回退）
+    3. 敏感字段为空时不覆盖环境变量
     """
 
     def __init__(self, session: AsyncSession):
         self.session = session
         self.notification_repo = NotificationRepository(session)
-        self.feishu_client = FeishuClient()
-        self.email_client = EmailClient()
+        self._config_provider: NotificationConfigProvider | None = None
+
+    @property
+    def config_provider(self) -> NotificationConfigProvider:
+        """获取配置提供者（懒加载）。"""
+        if self._config_provider is None:
+            self._config_provider = NotificationConfigProvider(self.session)
+        return self._config_provider
+
+    async def _get_feishu_client(self):
+        """获取飞书客户端（每次调用从数据库读取最新配置）。"""
+        config = await self.config_provider.get_feishu_config()
+        return self.config_provider.create_feishu_client(config)
+
+    async def _get_email_client(self):
+        """获取邮件客户端（每次调用从数据库读取最新配置）。"""
+        config = await self.config_provider.get_email_config()
+        return self.config_provider.create_email_client(config)
 
     async def send_immediate_notifications(
         self,
@@ -111,9 +131,13 @@ class NotificationService:
             stats["notifications_skipped"] = len(event_ids)
             return stats
 
-        # 3. 检查客户端是否启用
-        feishu_enabled = self.feishu_client.enabled
-        email_enabled = self.email_client.enabled
+        # 3. 获取运行时配置和客户端
+        feishu_config = await self.config_provider.get_feishu_config()
+        email_config = await self.config_provider.get_email_config()
+        feishu_client = self.config_provider.create_feishu_client(feishu_config)
+        email_client = self.config_provider.create_email_client(email_config)
+        feishu_enabled = feishu_config.enabled
+        email_enabled = email_config.enabled
 
         feishu_rules = [r for r in immediate_rules if r.channel == NotificationChannel.FEISHU_BOT]
         email_rules = [r for r in immediate_rules if r.channel == NotificationChannel.EMAIL]
@@ -195,6 +219,7 @@ class NotificationService:
                         event=event,
                         rule=rule,
                         idempotency_key=idempotency_key,
+                        feishu_client=feishu_client,
                     )
 
                     if send_result:
@@ -220,6 +245,7 @@ class NotificationService:
                         event=event,
                         rule=rule,
                         idempotency_key=idempotency_key,
+                        email_client=email_client,
                     )
 
                     if send_result:
@@ -316,6 +342,8 @@ class NotificationService:
         rule: NotificationRule | None = None,
         idempotency_key: str = "",
         report_id: uuid.UUID | None = None,
+        feishu_client=None,
+        email_client=None,
     ) -> bool:
         """发送单个通知。
 
@@ -326,10 +354,20 @@ class NotificationService:
             rule: 通知规则
             idempotency_key: 幂等键
             report_id: 报告 ID（用于日报通知）
+            feishu_client: 飞书客户端（可选，从 config_provider 获取）
+            email_client: 邮件客户端（可选，从 config_provider 获取）
 
         Returns:
             是否成功
         """
+        # 如果没有传入客户端，从配置提供者获取
+        if feishu_client is None and rule and rule.channel == NotificationChannel.FEISHU_BOT:
+            feishu_config = await self.config_provider.get_feishu_config()
+            feishu_client = self.config_provider.create_feishu_client(feishu_config)
+        if email_client is None and rule and rule.channel == NotificationChannel.EMAIL:
+            email_config = await self.config_provider.get_email_config()
+            email_client = self.config_provider.create_email_client(email_config)
+
         # 1. 创建 NotificationDelivery 记录（PENDING）
         delivery = await self.notification_repo.create_delivery(
             notification_rule_id=rule.id,
@@ -349,7 +387,7 @@ class NotificationService:
                 title, content, links = self._build_feishu_report_message(subscription, report)
             else:
                 title, content, links = self._build_feishu_message(subscription, event)
-            send_result = await self.feishu_client.send(
+            send_result = await feishu_client.send(
                 title=title,
                 content=content,
                 links=links,
@@ -361,8 +399,8 @@ class NotificationService:
                 subject, text_content, html_content = self._build_email_report_message(
                     subscription, report
                 )
-                to_email = getattr(subscription, "email", None) or self.email_client.from_email
-                send_result = await self.email_client.send(
+                to_email = getattr(subscription, "email", None) or email_client.from_email
+                send_result = await email_client.send(
                     to_email=to_email,
                     subject=subject,
                     text_content=text_content,
@@ -372,8 +410,8 @@ class NotificationService:
                 subject, text_content, html_content = self._build_email_message(
                     subscription, event
                 )
-                to_email = getattr(subscription, "email", None) or self.email_client.from_email
-                send_result = await self.email_client.send(
+                to_email = getattr(subscription, "email", None) or email_client.from_email
+                send_result = await email_client.send(
                     to_email=to_email,
                     subject=subject,
                     text_content=text_content,
@@ -498,9 +536,13 @@ class NotificationService:
             )
             return stats
 
-        # 检查客户端是否启用
-        feishu_enabled = self.feishu_client.enabled
-        email_enabled = self.email_client.enabled
+        # 获取运行时配置和客户端
+        feishu_config = await self.config_provider.get_feishu_config()
+        email_config = await self.config_provider.get_email_config()
+        feishu_client = self.config_provider.create_feishu_client(feishu_config)
+        email_client = self.config_provider.create_email_client(email_config)
+        feishu_enabled = feishu_config.enabled
+        email_enabled = email_config.enabled
 
         feishu_rules = [r for r in scheduled_rules if r.channel == NotificationChannel.FEISHU_BOT]
         email_rules = [r for r in scheduled_rules if r.channel == NotificationChannel.EMAIL]
@@ -541,6 +583,7 @@ class NotificationService:
                     rule=rule,
                     idempotency_key=idempotency_key,
                     report_id=report_id,
+                    feishu_client=feishu_client,
                 )
 
                 if send_result:
@@ -573,6 +616,7 @@ class NotificationService:
                     rule=rule,
                     idempotency_key=idempotency_key,
                     report_id=report_id,
+                    email_client=email_client,
                 )
 
                 if send_result:

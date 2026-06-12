@@ -559,11 +559,54 @@ class TestScheduledReportNotification:
     @staticmethod
     async def _make_service(db_session: AsyncSession):
         from app.services.notification_service import NotificationService
+        from app.repositories.notification import NotificationRepository
+        from app.services.feishu_notifier import FeishuClient
+        from app.services.email_notifier import EmailClient
+
         service = NotificationService.__new__(NotificationService)
         service.session = db_session
         service.notification_repo = NotificationRepository(db_session)
+
+        # Create mock clients
         service.feishu_client = MockFeishuClient()
         service.email_client = MockEmailClient()
+
+        # Also set up config provider for the new implementation
+        class MockConfigProvider:
+            def __init__(self, session):
+                pass
+
+            async def get_feishu_config(self):
+                from app.services.notification_config_provider import FeishuRuntimeConfig
+                return FeishuRuntimeConfig(
+                    enabled=True,
+                    webhook_url="https://open.feishu.cn/open-apis/bot/v2/hook/test",
+                    webhook_secret="test_secret",
+                    timeout_seconds=10,
+                    max_retries=2,
+                )
+
+            def create_feishu_client(self, config):
+                return MockFeishuClient()
+
+            async def get_email_config(self):
+                from app.services.notification_config_provider import EmailRuntimeConfig
+                return EmailRuntimeConfig(
+                    enabled=True,
+                    host="smtp.test.com",
+                    port=587,
+                    username="test",
+                    password="test",
+                    from_email="test@test.com",
+                    from_name="Test",
+                    use_tls=True,
+                    timeout_seconds=10,
+                )
+
+            def create_email_client(self, config):
+                return MockEmailClient()
+
+        service._config_provider = MockConfigProvider(db_session)
         return service
 
 

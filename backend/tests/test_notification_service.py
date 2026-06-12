@@ -307,7 +307,7 @@ class TestDeduplication:
 
         match = SubscriptionMatch(
             subscription_id=enabled_subscription_with_feishu_rule.id,
-            hotspot_event_id=event.id,
+ hotspot_event_id=event.id,
             relevance_score=80.0,
             priority_score=60.0,
             notified_at=datetime.now(UTC),  # 已通知
@@ -316,7 +316,47 @@ class TestDeduplication:
         await db_session.commit()
 
         # 使用禁用的飞书客户端（避免实际发送）
-        service.feishu_client = FeishuClient(webhook_url="")
+        disabled_client = FeishuClient(webhook_url="")
+
+        # 使用 mock config provider 来返回禁用的 client
+        from app.services.notification_config_provider import NotificationConfigProvider
+
+        class MockDisabledFeishuConfig:
+            enabled = False
+            webhook_url = ""
+            webhook_secret = ""
+            timeout_seconds = 10
+            max_retries = 2
+
+        class MockDisabledEmailConfig:
+            enabled = False
+            host = ""
+            port = 587
+            username = ""
+            password = ""
+            from_email = ""
+            from_name = "AI Hot Radar"
+            use_tls = True
+            timeout_seconds = 10
+
+        class MockDisabledConfigProvider:
+            def __init__(self, session):
+                pass
+
+            async def get_feishu_config(self):
+                return MockDisabledFeishuConfig()
+
+            def create_feishu_client(self, config):
+                return disabled_client
+
+            async def get_email_config(self):
+                return MockDisabledEmailConfig()
+
+            def create_email_client(self, config):
+                from app.services.email_notifier import EmailClient
+                return EmailClient()
+
+        service._config_provider = MockDisabledConfigProvider(db_session)
 
         stats = await service.send_immediate_notifications(
             subscription_id=enabled_subscription_with_feishu_rule.id,
@@ -347,7 +387,47 @@ class TestDeduplication:
         await db_session.commit()
 
         # 使用禁用的飞书客户端
-        service.feishu_client = FeishuClient(webhook_url="")
+        disabled_client = FeishuClient(webhook_url="")
+
+        # 使用 mock config provider 来返回禁用的 client
+        from app.services.notification_config_provider import NotificationConfigProvider
+
+        class MockDisabledFeishuConfig:
+            enabled = False
+            webhook_url = ""
+            webhook_secret = ""
+            timeout_seconds = 10
+            max_retries = 2
+
+        class MockDisabledEmailConfig:
+            enabled = False
+            host = ""
+            port = 587
+            username = ""
+            password = ""
+            from_email = ""
+            from_name = "AI Hot Radar"
+            use_tls = True
+            timeout_seconds = 10
+
+        class MockDisabledConfigProvider:
+            def __init__(self, session):
+                pass
+
+            async def get_feishu_config(self):
+                return MockDisabledFeishuConfig()
+
+            def create_feishu_client(self, config):
+                return disabled_client
+
+            async def get_email_config(self):
+                return MockDisabledEmailConfig()
+
+            def create_email_client(self, config):
+                from app.services.email_notifier import EmailClient
+                return EmailClient()
+
+        service._config_provider = MockDisabledConfigProvider(db_session)
 
         stats = await service.send_immediate_notifications(
             subscription_id=enabled_subscription_with_feishu_rule.id,
@@ -409,6 +489,10 @@ class TestIsolation:
         db_session.add_all([match1, match2])
         await db_session.commit()
 
+        # 使用 mock config provider 来返回 mock client
+        from app.services.feishu_notifier import FeishuClient
+        from app.services.email_notifier import EmailClient
+
         # 创建模拟飞书客户端：第一个成功，第二个失败
         mock_client = FeishuClient(webhook_url="https://example.com/webhook")
         call_count = 0
@@ -422,7 +506,45 @@ class TestIsolation:
                 return FeishuSendResult(success=False, error_code="test_error")
 
         mock_client.send = mock_send
-        service.feishu_client = mock_client
+
+        class MockFeishuConfig:
+            enabled = True
+            webhook_url = "https://example.com/webhook"
+            webhook_secret = ""
+            timeout_seconds = 10
+            max_retries = 2
+
+        class MockEmailConfig:
+            enabled = False
+            host = ""
+            port = 587
+            username = ""
+            password = ""
+            from_email = ""
+            from_name = "AI Hot Radar"
+            use_tls = True
+            timeout_seconds = 10
+
+        mock_email_client = EmailClient()
+
+        class MockConfigProvider:
+            def __init__(self, session):
+                pass
+
+            async def get_feishu_config(self):
+                return MockFeishuConfig()
+
+            def create_feishu_client(self, config):
+                return mock_client
+
+            async def get_email_config(self):
+                return MockEmailConfig()
+
+            def create_email_client(self, config):
+                return mock_email_client
+
+        mock_email_client = EmailClient()
+        service._config_provider = MockConfigProvider(db_session)
 
         stats = await service.send_immediate_notifications(
             subscription_id=enabled_subscription_with_feishu_rule.id,
