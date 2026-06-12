@@ -15,6 +15,7 @@ from app.api.scheduler import router as scheduler_router
 from app.api.search_strategies import router as search_strategies_router
 from app.api.settings import router as settings_router
 from app.api.subscriptions import router as subscriptions_router
+from app.api.data_sources import router as data_sources_router
 from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.db.session import dispose_engine, get_db
@@ -54,11 +55,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS 配置
+# CORS 配置：从环境变量/配置读取，支持多个 origin（逗号分隔）
 settings = get_settings()
+cors_origins_raw = settings.FRONTEND_ORIGIN or "http://localhost:3000"
+cors_origins = [origin.strip() for origin in cors_origins_raw.split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.FRONTEND_ORIGIN],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -74,3 +77,4 @@ app.include_router(hotspots_router)
 app.include_router(notifications_router)
 app.include_router(reports_router)
 app.include_router(settings_router)
+app.include_router(data_sources_router)

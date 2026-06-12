@@ -693,3 +693,125 @@ class TestSecurity:
         assert result.events_created > 0
         assert result.sources_linked > 0
         assert result.subscription_matches_created > 0
+
+
+class TestDisabledSourceSkipped:
+    """测试扫描编排器跳过禁用的数据源"""
+
+    @pytest.mark.asyncio
+    async def test_disabled_source_not_scanned(self, db_session):
+        """21. 禁用的数据源不参与扫描"""
+        # 创建一个启用的订阅
+        sub = await _create_subscription(db_session, id=uuid.UUID("00000000-0000-0000-0000-000000000021"))
+
+        # 创建一个禁用的数据源
+        disabled_source = await _create_data_source(
+            db_session,
+            "fake_test",
+            SourceType.SOCIAL,
+            enabled=False,
+        )
+
+        # 创建一个启用的数据源
+        enabled_source = await _create_data_source(
+            db_session,
+            "fake_second",
+            SourceType.FORUM,
+            enabled=True,
+        )
+
+        await _create_search_strategy(db_session, sub.id)
+
+        orchestrator = ScanOrchestrator(db_session)
+        result = await orchestrator.trigger_scan(sub.id)
+
+        # 只应扫描启用的数据源
+        assert result.source_count == 1
+        assert result.success_source_count == 1
+        # fake_test 已被禁用，不应被扫描
+        assert disabled_source.id not in [si.id for si in orchestrator.source_infos]
+        # fake_second 是启用的，应该被扫描
+        assert enabled_source.id in [si.id for si in orchestrator.source_infos]
+
+    @pytest.mark.asyncio
+    async def test_all_disabled_sources_no_available_error(self, db_session):
+        """22. 所有数据源都禁用时抛出 NoAvailableSourcesError"""
+        sub = await _create_subscription(db_session, id=uuid.UUID("00000000-0000-0000-0000-000000000022"))
+
+        # 只创建禁用的数据源
+        await _create_data_source(
+            db_session,
+            "fake_test",
+            SourceType.SOCIAL,
+            enabled=False,
+        )
+
+        await _create_search_strategy(db_session, sub.id)
+
+        orchestrator = ScanOrchestrator(db_session)
+        with pytest.raises(NoAvailableSourcesError):
+            await orchestrator.trigger_scan(sub.id)
+
+    @pytest.mark.asyncio
+    async def test_suffix_code_source_scanned(self, db_session):
+        """23. 带后缀 code 的数据源也能被扫描（如 rss_abc12345 → rss）"""
+        sub = await _create_subscription(db_session, id=uuid.UUID("00000000-0000-0000-0000-000000000023"))
+
+        # 创建一个带后缀 code 的数据源（模拟前端生成唯一 code 的场景）
+        suffix_source = await _create_data_source(
+            db_session,
+            "fake_test_suffix_xyz789",  # 以 fake_test 开头
+            SourceType.SOCIAL,
+            enabled=True,
+        )
+
+        await _create_search_strategy(db_session, sub.id)
+
+        orchestrator = ScanOrchestrator(db_session)
+        result = await orchestrator.trigger_scan(sub.id)
+
+        # 带后缀的数据源应该能被扫描
+        assert result.source_count == 1
+        assert result.success_source_count == 1
+        # 验证 source_infos 中包含该数据源
+        assert suffix_source.id in [si.id for si in orchestrator.source_infos]
+        # 验证 code 被正确传递
+        source_info = next(si for si in orchestrator.source_infos if si.id == suffix_source.id)
+        assert source_info.code == "fake_test"
+
+    @pytest.mark.asyncio
+    async def test_multiple_same_type_sources_scanned(self, db_session):
+        """24. 多个同类型（但不同 code）的数据源都能被扫描"""
+        sub = await _create_subscription(db_session, id=uuid.UUID("00000000-0000-0000-0000-000000000024"))
+
+        # 创建多个同类型但不同 code 的数据源
+        source1 = await _create_data_source(
+            db_session,
+            "fake_test_first",
+            SourceType.SOCIAL,
+            enabled=True,
+        )
+        source2 = await _create_data_source(
+            db_session,
+            "fake_test_second",
+            SourceType.SOCIAL,
+            enabled=True,
+        )
+        source3 = await _create_data_source(
+            db_session,
+            "fake_test_third",
+            SourceType.SOCIAL,
+            enabled=True,
+        )
+
+        await _create_search_strategy(db_session, sub.id)
+
+        orchestrator = ScanOrchestrator(db_session)
+        result = await orchestrator.trigger_scan(sub.id)
+
+        # 所有三个数据源都应被扫描
+        assert result.source_count == 3
+        source_ids = [si.id for si in orchestrator.source_infos]
+        assert source1.id in source_ids
+        assert source2.id in source_ids
+        assert source3.id in source_ids

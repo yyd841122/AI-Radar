@@ -154,22 +154,32 @@ class ScanOrchestrator:
         return strategy
 
     async def _select_sources(self, subscription_id: uuid.UUID) -> list[DataSource]:
-        """选择已启用且注册了 Adapter 的数据源。"""
+        """选择已启用且注册了 Adapter 的数据源。
+
+        支持精确匹配和带后缀匹配（如 rss_123 → rss）。
+        """
         # 获取所有已注册的 adapter codes
-        registered = set(list_registered())
+        registered = list_registered()
         all_enabled = await self.source_repo.list_enabled()
 
         selected: list[DataSource] = []
         for ds in all_enabled:
-            if ds.code in registered:
+            # 检查是否直接匹配或带后缀匹配（如 rss_123 匹配 rss）
+            matching_code = None
+            for reg_code in registered:
+                if ds.code == reg_code or ds.code.startswith(f"{reg_code}_"):
+                    matching_code = reg_code
+                    break
+
+            if matching_code:
                 try:
-                    get_adapter(ds.code)
+                    adapter = get_adapter(matching_code)
                     # 尝试校验配置（非严格：仅确认 adapter 可实例化）
                     selected.append(ds)
                     self.source_infos.append(
                         SourceInfo(
                             id=ds.id,
-                            code=ds.code,
+                            code=matching_code,
                             name=ds.name,
                             source_type=ds.source_type.value,
                             configuration=ds.configuration,
