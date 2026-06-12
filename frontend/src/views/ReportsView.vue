@@ -168,9 +168,9 @@ const windowEndModel = ref<number | null>(
 // --- 选项 ---
 const reportTypeOptions = [
   { label: '日报', value: 'daily' as ReportType },
-  { label: '周报', value: 'weekly' as ReportType },
-  { label: '月报', value: 'monthly' as ReportType },
-  { label: '自定义', value: 'custom' as ReportType },
+  { label: '早报', value: 'morning' as ReportType },
+  { label: '晚报', value: 'evening' as ReportType },
+  { label: '汇总', value: 'window_summary' as ReportType },
 ]
 
 // --- 工具函数 ---

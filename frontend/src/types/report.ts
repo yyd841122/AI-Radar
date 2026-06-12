@@ -5,7 +5,7 @@
  */
 
 // --- 报告类型枚举（后端 ReportType） ---
-export type ReportType = 'daily' | 'weekly' | 'monthly' | 'custom'
+export type ReportType = 'daily' | 'morning' | 'evening' | 'window_summary'
 
 // --- 报告列表项 ---
 export interface ReportListItem {
@@ -58,17 +58,17 @@ export const REPORT_TYPE_META: Record<ReportType, ReportTypeMeta> = {
     label: '日报',
     description: '每日热点汇总',
   },
-  weekly: {
-    label: '周报',
-    description: '每周热点汇总',
+  morning: {
+    label: '早报',
+    description: '早晨热点速递',
   },
-  monthly: {
-    label: '月报',
-    description: '每月热点汇总',
+  evening: {
+    label: '晚报',
+    description: '晚间热点回顾',
   },
-  custom: {
-    label: '自定义',
-    description: '自定义时间范围',
+  window_summary: {
+    label: '汇总',
+    description: '自定义时间窗口汇总',
   },
 }
 
