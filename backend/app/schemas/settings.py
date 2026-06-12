@@ -47,38 +47,11 @@ class EmailConfig(BaseModel):
         return v.strip().lower()
 
 
-class DailyReportConfig(BaseModel):
-    """日报发送配置。"""
-
-    enabled: bool = True
-    send_time: str = Field(default="08:00", description="发送时间 HH:MM")
-    feishu_enabled: bool = Field(default=True, description="飞书日报是否启用")
-    email_enabled: bool = Field(default=False, description="邮件日报是否启用")
-    send_empty_report: bool = Field(default=True, description="无热点时是否发送空日报")
-
-    @field_validator("send_time")
-    @classmethod
-    def validate_send_time(cls, v: str) -> str:
-        if v:
-            try:
-                parts = v.split(":")
-                if len(parts) != 2:
-                    raise ValueError()
-                hour = int(parts[0])
-                minute = int(parts[1])
-                if not (0 <= hour <= 23 and 0 <= minute <= 59):
-                    raise ValueError()
-            except (ValueError, IndexError):
-                raise ValueError("发送时间格式应为 HH:MM，如 08:00")
-        return v
-
-
 class NotificationSettingsResponse(BaseModel):
     """通知设置响应。"""
 
     feishu: FeishuConfig
     email: EmailConfig
-    daily_report: DailyReportConfig
 
     model_config = {"from_attributes": True}
 
@@ -88,7 +61,6 @@ class NotificationSettingsUpdateRequest(BaseModel):
 
     feishu: FeishuConfig | None = None
     email: EmailConfig | None = None
-    daily_report: DailyReportConfig | None = None
 
 
 class FeishuConfigMasked(BaseModel):
@@ -124,6 +96,5 @@ class NotificationSettingsMaskedResponse(BaseModel):
 
     feishu: FeishuConfigMasked
     email: EmailConfigMasked
-    daily_report: DailyReportConfig
 
     model_config = {"from_attributes": True}

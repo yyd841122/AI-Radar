@@ -20,18 +20,9 @@ export interface EmailConfigMasked {
   timeout_seconds: number
 }
 
-export interface DailyReportConfig {
-  enabled: boolean
-  send_time: string
-  feishu_enabled: boolean
-  email_enabled: boolean
-  send_empty_report: boolean
-}
-
 export interface NotificationSettingsResponse {
   feishu: FeishuConfigMasked
   email: EmailConfigMasked
-  daily_report: DailyReportConfig
 }
 
 export interface FeishuConfigInput {
@@ -54,18 +45,9 @@ export interface EmailConfigInput {
   timeout_seconds: number
 }
 
-export interface DailyReportConfigInput {
-  enabled: boolean
-  send_time: string
-  feishu_enabled: boolean
-  email_enabled: boolean
-  send_empty_report: boolean
-}
-
 export interface NotificationSettingsUpdateRequest {
   feishu?: FeishuConfigInput | null
   email?: EmailConfigInput | null
-  daily_report?: DailyReportConfigInput | null
 }
 
 export class SettingsApiError extends Error {

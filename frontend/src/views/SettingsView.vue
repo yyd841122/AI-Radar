@@ -198,50 +198,13 @@
           </template>
         </n-card>
 
-        <!-- 日报发送设置 -->
-        <n-card title="日报发送设置" size="small" class="settings-card">
-          <n-form-item label="启用日报" path="daily_report.enabled">
-            <n-switch v-model:value="formData.daily_report.enabled" />
-          </n-form-item>
-
-          <template v-if="formData.daily_report.enabled">
-            <n-form-item
-              label="发送时间"
-              path="daily_report.send_time"
-              :rule="sendTimeRule"
-            >
-              <n-time-picker
-                v-model:value="sendTimeValue"
-                format="HH:mm"
-                :minutes="timePickerMinutes"
-                style="width: 120px"
-                @update:value="onSendTimeChange"
-              />
-             <template #feedback>
-                <n-text depth="3" style="font-size: 12px">
-                 每日自动发送热点汇总报告的时间
-                </n-text>
-              </template>
-            </n-form-item>
-
-            <n-grid :cols="2" :x-gap="16" :y-gap="12" responsive="screen" item-responsive>
-              <n-gi span="2 m:1">
-                <n-form-item label="飞书日报" path="daily_report.feishu_enabled">
-                  <n-switch v-model:value="formData.daily_report.feishu_enabled" />
-                </n-form-item>
-              </n-gi>
-              <n-gi span="2 m:1">
-                <n-form-item label="邮件日报" path="daily_report.email_enabled">
-                  <n-switch v-model:value="formData.daily_report.email_enabled" />
-                </n-form-item>
-              </n-gi>
-              <n-gi span="2">
-                <n-form-item label="无热点时发送空日报" path="daily_report.send_empty_report">
-                  <n-switch v-model:value="formData.daily_report.send_empty_report" />
-                </n-form-item>
-              </n-gi>
-            </n-grid>
-          </template>
+        <!-- 提示信息 -->
+        <n-card size="small" class="settings-card">
+          <n-text depth="3" style="font-size: 13px">
+            本页配置飞书机器人和邮件服务的连接信息。
+            日报发送规则（启用、调度时间、发送渠道）在
+            <n-a href="/subscriptions">订阅配置</n-a> 中管理。
+          </n-text>
         </n-card>
 
         <!-- 保存按钮 -->
@@ -280,7 +243,6 @@ import {
   NSwitch,
   NInput,
   NInputNumber,
-  NTimePicker,
   NGrid,
   NGi,
   NButton,
@@ -290,10 +252,11 @@ import {
   NResult,
   NBadge,
   NModal,
+  NA,
   type FormItemRule,
 } from 'naive-ui'
 import { useSettingsStore } from '@/stores/settings'
-import type { FeishuConfigInput, EmailConfigInput, DailyReportConfigInput } from '@/api/settings'
+import type { FeishuConfigInput, EmailConfigInput } from '@/api/settings'
 
 const store = useSettingsStore()
 const formRef = ref<InstanceType<typeof NForm> | null>(null)
@@ -303,7 +266,6 @@ const successModalVisible = ref(false)
 const formData = ref<{
   feishu: FeishuConfigInput
   email: EmailConfigInput
-  daily_report: DailyReportConfigInput
 }>({
   feishu: {
     enabled: false,
@@ -323,13 +285,6 @@ const formData = ref<{
     use_tls: true,
     timeout_seconds: 10,
   },
-  daily_report: {
-    enabled: true,
-    send_time: '08:00',
-    feishu_enabled: true,
-    email_enabled: false,
-    send_empty_report: true,
-  },
 })
 
 // 计算属性
@@ -342,25 +297,6 @@ const emailEnabled = computed(() => {
   const s = store.settings
   return s?.email.enabled === true && !!s?.email.host
 })
-
-// 发送时间（用于 TimePicker）
-const sendTimeValue = ref<number | null>(null)
-
-const timePickerMinutes = computed(() => {
-  const minutes: number[] = []
-  for (let m = 0; m < 60; m += 5) {
-    minutes.push(m)
-  }
-  return minutes
-})
-
-function onSendTimeChange(value: number | null) {
-  if (value !== null) {
-    const hours = Math.floor(value / 3600000) % 24
-    const minutes = Math.floor(value / 60000) % 60
-    formData.value.daily_report.send_time = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
-  }
-}
 
 // 验证规则
 const requiredRule: FormItemRule = {
@@ -403,12 +339,6 @@ const emailRule: FormItemRule = {
   },
 }
 
-const sendTimeRule: FormItemRule = {
-  required: true,
-  message: '请设置发送时间',
-  trigger: 'change',
-}
-
 // 同步 store -> formData
 function syncFromStore() {
   const s = store.settings
@@ -433,36 +363,16 @@ function syncFromStore() {
     use_tls: s.email.use_tls !== false,
     timeout_seconds: s.email.timeout_seconds || 10,
   }
-
-  formData.value.daily_report = {
-    enabled: s.daily_report.enabled,
-    send_time: s.daily_report.send_time || '08:00',
-    feishu_enabled: s.daily_report.feishu_enabled,
-    email_enabled: s.daily_report.email_enabled,
-    send_empty_report: s.daily_report.send_empty_report,
-  }
-
-  // 解析发送时间
-  const timeParts = (s.daily_report.send_time || '08:00').split(':')
-  if (timeParts.length === 2) {
-    const hours = parseInt(timeParts[0], 10)
-    const minutes = parseInt(timeParts[1], 10)
-    if (!Number.isNaN(hours) && !Number.isNaN(minutes)) {
-      sendTimeValue.value = (hours * 3600 + minutes * 60) * 1000
-    }
-  }
 }
 
 // 构建更新请求（只包含非空字段）
 function buildUpdateRequest(): {
   feishu?: FeishuConfigInput | null
   email?: EmailConfigInput | null
-  daily_report?: DailyReportConfigInput | null
 } {
   const req: {
     feishu?: FeishuConfigInput | null
     email?: EmailConfigInput | null
-    daily_report?: DailyReportConfigInput | null
   } = {}
 
   // 飞书：webhook_secret 为空时不更新
@@ -484,8 +394,6 @@ function buildUpdateRequest(): {
       password: '',
     }
   }
-
-  req.daily_report = formData.value.daily_report
 
   return req
 }

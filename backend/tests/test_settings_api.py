@@ -79,7 +79,7 @@ async def test_get_notification_settings_empty(client: AsyncClient):
     data = response.json()
     assert "feishu" in data
     assert "email" in data
-    assert "daily_report" in data
+    # daily_report 已从 Settings 中移除
 
     # 敏感字段应脱敏
     assert data["feishu"]["webhook_secret_masked"] == "***MASKED***"
@@ -137,30 +137,6 @@ async def test_update_email_config(client: AsyncClient):
     assert data["email"]["username"] == "test@gmail.com"
     assert data["email"]["password_masked"] == "***MASKED***"
     assert data["email"]["from_email"] == "test@gmail.com"
-
-
-@pytest.mark.asyncio
-async def test_update_daily_report_config(client: AsyncClient):
-    """测试更新日报配置。"""
-    request = {
-        "daily_report": {
-            "enabled": True,
-            "send_time": "09:30",
-            "feishu_enabled": True,
-            "email_enabled": True,
-            "send_empty_report": False,
-        }
-    }
-
-    response = await client.put("/api/settings/notifications", json=request)
-    assert response.status_code == 200
-
-    data = response.json()
-    assert data["daily_report"]["enabled"] is True
-    assert data["daily_report"]["send_time"] == "09:30"
-    assert data["daily_report"]["feishu_enabled"] is True
-    assert data["daily_report"]["email_enabled"] is True
-    assert data["daily_report"]["send_empty_report"] is False
 
 
 @pytest.mark.asyncio
@@ -265,23 +241,6 @@ async def test_invalid_email_format_rejected(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_invalid_send_time_rejected(client: AsyncClient):
-    """测试无效的发送时间格式被拒绝。"""
-    request = {
-        "daily_report": {
-            "enabled": True,
-            "send_time": "25:00",  # 无效时间
-            "feishu_enabled": True,
-            "email_enabled": False,
-            "send_empty_report": True,
-        }
-    }
-
-    response = await client.put("/api/settings/notifications", json=request)
-    assert response.status_code == 422
-
-
-@pytest.mark.asyncio
 async def test_invalid_port_rejected(client: AsyncClient):
     """测试无效的端口被拒绝。"""
     request = {
@@ -330,16 +289,16 @@ async def test_partial_update_affects_only_specified_section(client: AsyncClient
         },
     )
 
-    # 只更新日报配置
+    # 只更新飞书配置
     response = await client.put(
         "/api/settings/notifications",
         json={
-            "daily_report": {
-                "enabled": True,
-                "send_time": "10:00",
-                "feishu_enabled": False,
-                "email_enabled": True,
-                "send_empty_report": False,
+            "feishu": {
+                "enabled": False,
+                "webhook_url": "https://feishu.new-example.com/hook",
+                "webhook_secret": "new_feishu_secret",
+                "timeout_seconds": 15,
+                "max_retries": 3,
             }
         },
     )
@@ -347,11 +306,16 @@ async def test_partial_update_affects_only_specified_section(client: AsyncClient
     assert response.status_code == 200
     data = response.json()
 
-    # 验证日报配置已更新
-    assert data["daily_report"]["send_time"] == "10:00"
-    assert data["daily_report"]["feishu_enabled"] is False
-    assert data["daily_report"]["email_enabled"] is True
-    assert data["daily_report"]["send_empty_report"] is False
+    # 验证飞书配置已更新
+    assert data["feishu"]["enabled"] is False
+    assert data["feishu"]["webhook_url"] == "https://feishu.new-example.com/hook"
+    assert data["feishu"]["timeout_seconds"] == 15
+    assert data["feishu"]["max_retries"] == 3
+
+    # 邮件配置保持不变
+    assert data["email"]["enabled"] is True
+    assert data["email"]["host"] == "smtp.example.com"
+    assert data["email"]["port"] == 587
 
 
 @pytest.mark.asyncio
@@ -376,13 +340,6 @@ async def test_full_config_round_trip(client: AsyncClient):
             "use_tls": True,
             "timeout_seconds": 15,
         },
-        "daily_report": {
-            "enabled": True,
-            "send_time": "08:00",
-            "feishu_enabled": True,
-            "email_enabled": False,
-            "send_empty_report": True,
-        },
     }
 
     put_response = await client.put("/api/settings/notifications", json=full_request)
@@ -393,23 +350,18 @@ async def test_full_config_round_trip(client: AsyncClient):
 
     data = get_response.json()
 
-    # 验证非敏感字段
+    # 验证飞书配置
     assert data["feishu"]["enabled"] is True
     assert data["feishu"]["webhook_url"] == "https://open.feishu.cn/open-apis/bot/v2/hook/abc123"
     assert data["feishu"]["timeout_seconds"] == 20
     assert data["feishu"]["max_retries"] == 3
 
+    # 验证邮件配置
     assert data["email"]["enabled"] is True
     assert data["email"]["host"] == "smtp.mailtrap.io"
     assert data["email"]["port"] == 587
     assert data["email"]["username"] == "mailtrap_user"
     assert data["email"]["from_email"] == "alerts@airadar.dev"
-
-    assert data["daily_report"]["enabled"] is True
-    assert data["daily_report"]["send_time"] == "08:00"
-    assert data["daily_report"]["feishu_enabled"] is True
-    assert data["daily_report"]["email_enabled"] is False
-    assert data["daily_report"]["send_empty_report"] is True
 
     # 验证敏感字段已脱敏
     assert data["feishu"]["webhook_secret_masked"] == "***MASKED***"

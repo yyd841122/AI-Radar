@@ -12,14 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db
 from app.repositories.system_setting import (
     SystemSettingRepository,
-    ALL_DAILY_REPORT_KEYS,
     ALL_EMAIL_KEYS,
     ALL_FEISHU_KEYS,
-    DAILY_REPORT_EMAIL_ENABLED,
-    DAILY_REPORT_ENABLED,
-    DAILY_REPORT_FEISHU_ENABLED,
-    DAILY_REPORT_SEND_EMPTY,
-    DAILY_REPORT_SEND_TIME,
     EMAIL_ENABLED,
     EMAIL_FROM_EMAIL,
     EMAIL_FROM_NAME,
@@ -36,7 +30,6 @@ from app.repositories.system_setting import (
     FEISHU_WEBHOOK_URL,
 )
 from app.schemas.settings import (
-    DailyReportConfig,
     EmailConfig,
     EmailConfigMasked,
     FeishuConfig,
@@ -71,7 +64,7 @@ def _parse_int(value: str | None, default: int = 0) -> int:
 async def _load_notification_settings(repo: SystemSettingRepository) -> dict[str, Any]:
     """从数据库加载通知配置。"""
     # 批量加载所有配置
-    all_keys = ALL_FEISHU_KEYS + ALL_EMAIL_KEYS + ALL_DAILY_REPORT_KEYS
+    all_keys = ALL_FEISHU_KEYS + ALL_EMAIL_KEYS
     settings = await repo.get_by_keys(all_keys)
     settings_map = {s.key: s.value for s in settings.values()}
 
@@ -97,19 +90,9 @@ async def _load_notification_settings(repo: SystemSettingRepository) -> dict[str
         timeout_seconds=_parse_int(settings_map.get(EMAIL_TIMEOUT), 10),
     )
 
-    # 构建日报配置
-    daily_report = DailyReportConfig(
-        enabled=_parse_bool(settings_map.get(DAILY_REPORT_ENABLED)),
-        send_time=settings_map.get(DAILY_REPORT_SEND_TIME, "08:00"),
-        feishu_enabled=_parse_bool(settings_map.get(DAILY_REPORT_FEISHU_ENABLED)),
-        email_enabled=_parse_bool(settings_map.get(DAILY_REPORT_EMAIL_ENABLED)),
-        send_empty_report=_parse_bool(settings_map.get(DAILY_REPORT_SEND_EMPTY)),
-    )
-
     return {
         "feishu": feishu,
         "email": email,
-        "daily_report": daily_report,
     }
 
 
@@ -117,7 +100,6 @@ async def _save_notification_settings(
     repo: SystemSettingRepository,
     feishu: FeishuConfig | None,
     email: EmailConfig | None,
-    daily_report: DailyReportConfig | None,
 ) -> dict[str, Any]:
     """保存通知配置到数据库。"""
     updates = {}
@@ -143,13 +125,6 @@ async def _save_notification_settings(
         updates[EMAIL_USE_TLS] = ("true" if email.use_tls else "false", False)
         updates[EMAIL_TIMEOUT] = (str(email.timeout_seconds), False)
         updates[EMAIL_ENABLED] = ("true" if email.enabled else "false", False)
-
-    if daily_report is not None:
-        updates[DAILY_REPORT_ENABLED] = ("true" if daily_report.enabled else "false", False)
-        updates[DAILY_REPORT_SEND_TIME] = (daily_report.send_time, False)
-        updates[DAILY_REPORT_FEISHU_ENABLED] = ("true" if daily_report.feishu_enabled else "false", False)
-        updates[DAILY_REPORT_EMAIL_ENABLED] = ("true" if daily_report.email_enabled else "false", False)
-        updates[DAILY_REPORT_SEND_EMPTY] = ("true" if daily_report.send_empty_report else "false", False)
 
     if updates:
         await repo.upsert_batch(updates)
@@ -189,7 +164,6 @@ async def get_notification_settings(
     return NotificationSettingsMaskedResponse(
         feishu=feishu_masked,
         email=email_masked,
-        daily_report=settings["daily_report"],
     )
 
 
@@ -220,21 +194,11 @@ async def update_notification_settings(
                 detail=f"邮件配置格式错误: {e}",
             )
 
-    if request.daily_report is not None:
-        try:
-            DailyReportConfig.model_validate(request.daily_report)
-        except Exception as e:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"日报配置格式错误: {e}",
-            )
-
     # 保存配置
     settings = await _save_notification_settings(
         repo,
         feishu=request.feishu,
         email=request.email,
-        daily_report=request.daily_report,
     )
 
     # 脱敏返回
@@ -261,5 +225,4 @@ async def update_notification_settings(
     return NotificationSettingsMaskedResponse(
         feishu=feishu_masked,
         email=email_masked,
-        daily_report=settings["daily_report"],
     )
