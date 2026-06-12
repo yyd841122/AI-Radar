@@ -11,7 +11,7 @@ const router = createRouter({
     {
       path: '/subscriptions',
       name: 'subscriptions',
-      component: () => import('@/views/PlaceholderView.vue'),
+      component: () => import('@/views/SubscriptionsView.vue'),
     },
     {
       path: '/hotspots',
