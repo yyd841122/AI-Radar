@@ -13,6 +13,7 @@ from app.api.reports import router as reports_router
 from app.api.scan import router as scan_router
 from app.api.scheduler import router as scheduler_router
 from app.api.search_strategies import router as search_strategies_router
+from app.api.settings import router as settings_router
 from app.api.subscriptions import router as subscriptions_router
 from app.core.config import get_settings
 from app.core.logging import setup_logging
@@ -72,3 +73,4 @@ app.include_router(scan_router)
 app.include_router(hotspots_router)
 app.include_router(notifications_router)
 app.include_router(reports_router)
+app.include_router(settings_router)
