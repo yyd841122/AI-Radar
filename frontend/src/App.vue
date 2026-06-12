@@ -1,6 +1,7 @@
 <template>
   <n-config-provider>
-    <n-layout has-sider style="height: 100vh">
+    <n-message-provider>
+      <n-layout has-sider style="height: 100vh">
       <!-- 桌面端固定侧边栏（≥768px） -->
       <n-layout-sider
         v-if="!isNarrow"
@@ -55,6 +56,7 @@
         />
       </n-drawer-content>
     </n-drawer>
+  </n-message-provider>
   </n-config-provider>
 </template>
 
@@ -72,6 +74,7 @@ import {
   NButton,
   NDrawer,
   NDrawerContent,
+  NMessageProvider,
 } from 'naive-ui'
 import type { MenuOption } from 'naive-ui'
 import { useHealthStore, type ConnectionStatus } from '@/stores/health'

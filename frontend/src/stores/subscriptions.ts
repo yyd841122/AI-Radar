@@ -210,6 +210,11 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
     editingSubscriptionId.value = null
   }
 
+  // --- 更新表单数据（从 Drawer 同步） ---
+  function updateFormData(data: SubscriptionFormData): void {
+    formData.value = data
+  }
+
   // --- 提交表单 ---
   async function submitForm(): Promise<boolean> {
     if (!validateForm()) {
@@ -435,6 +440,7 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
     openCreateForm,
     openEditForm,
     closeForm,
+    updateFormData,
     submitForm,
     enableSubscription,
     disableSubscription,

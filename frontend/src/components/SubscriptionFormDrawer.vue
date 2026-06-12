@@ -161,7 +161,6 @@
               :min="0"
               :max="100"
               :step="5"
-              range
             />
             <n-text depth="3" style="font-size: 12px">
               {{ localFormData.minimum_relevance_score }}
@@ -174,7 +173,6 @@
               :min="0"
               :max="100"
               :step="5"
-              range
             />
             <n-text depth="3" style="font-size: 12px">
               {{ localFormData.minimum_confidence_score }}
@@ -187,7 +185,6 @@
               :min="0"
               :max="100"
               :step="5"
-              range
             />
             <n-text depth="3" style="font-size: 12px">
               {{ localFormData.minimum_heat_score }}
@@ -259,6 +256,7 @@ interface Props {
 
 interface Emits {
   (e: 'update:show', value: boolean): void
+  (e: 'update:formData', value: SubscriptionFormData): void
   (e: 'submit'): void
   (e: 'cancel'): void
 }
@@ -314,7 +312,7 @@ function handleUpdateShow(value: boolean) {
 }
 
 async function handleSubmit() {
-  // 表单验证
+  // 验证本地数据
   if (!localFormData.value.name?.trim()) {
     return
   }
@@ -322,6 +320,8 @@ async function handleSubmit() {
     return
   }
 
+  // 同步数据到父组件
+  emit('update:formData', { ...localFormData.value })
   emit('submit')
 }
 
