@@ -1,10 +1,11 @@
 /**
  * 订阅 Pinia Store
  *
- * 管理：订阅列表、加载/错误状态、分页、筛选、排序、活动请求。
+ * 管理：订阅列表、加载/错误状态、分页、筛选、排序、活动请求、扫描状态。
  * - 快速连续操作时取消旧请求。
  * - 启停、删除操作失败时恢复正确状态。
  * - 不使用原生 alert 作为主要反馈。
+ * - 支持手动触发扫描和状态轮询。
  */
 
 import { defineStore } from 'pinia'
@@ -21,6 +22,11 @@ import {
   updateSubscription as apiUpdateSubscription,
   createSubscription as apiCreateSubscription,
 } from '@/api/subscriptions'
+import {
+  pollScanStatus,
+  triggerManualScan,
+  type ScanRunResponse,
+} from '@/api/scan'
 import type {
   Subscription,
   SubscriptionCreateRequest,
@@ -82,6 +88,14 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
   const deleteConfirmVisible = ref(false)
   const deletingSubscriptionId = ref<string | null>(null)
   const deletingSubscriptionName = ref('')
+
+  // --- 扫描状态 ---
+  // 正在扫描的订阅 ID 集合
+  const scanningSubscriptions = ref<Set<string>>(new Set())
+  // 扫描结果缓存（subscription_id -> 最新结果）
+  const scanResults = ref<Map<string, ScanRunResponse>>(new Map())
+  // 扫描轮询 AbortController
+  let pollingControllers = ref<Map<string, AbortController>>(new Map())
 
   // --- 活动请求控制 ---
   let activeListController: AbortController | null = null
@@ -404,6 +418,89 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
     }
   }
 
+  // --- 扫描操作 ---
+  function isScanningSubscription(subscriptionId: string): boolean {
+    return scanningSubscriptions.value.has(subscriptionId)
+  }
+
+  function getScanResult(subscriptionId: string): ScanRunResponse | undefined {
+    return scanResults.value.get(subscriptionId)
+  }
+
+  function clearScanResult(subscriptionId: string): void {
+    scanResults.value.delete(subscriptionId)
+  }
+
+  async function triggerScan(subscriptionId: string): Promise<boolean> {
+    // 检查是否已在扫描
+    if (scanningSubscriptions.value.has(subscriptionId)) {
+      return false
+    }
+
+    // 标记为扫描中
+    scanningSubscriptions.value.add(subscriptionId)
+    scanResults.value.delete(subscriptionId)
+
+    try {
+      // 触发扫描
+      const response = await triggerManualScan(subscriptionId)
+
+      // 开始轮询状态
+      await _pollScanStatus(subscriptionId, response.scan_run_id)
+
+      return true
+    } catch (err) {
+      // 清理扫描状态
+      scanningSubscriptions.value.delete(subscriptionId)
+      throw err
+    }
+  }
+
+  async function _pollScanStatus(subscriptionId: string, scanRunId: string): Promise<void> {
+    // 创建 AbortController 用于取消轮询
+    const controller = new AbortController()
+    pollingControllers.value.set(subscriptionId, controller)
+
+    try {
+      const finalResponse = await pollScanStatus(
+        scanRunId,
+        (_status, response) => {
+          // 更新缓存的最新状态
+          scanResults.value.set(subscriptionId, response)
+        },
+        {
+          intervalMs: 2000,
+          maxAttempts: 120, // 最多 4 分钟
+          signal: controller.signal,
+        },
+      )
+
+      // 轮询完成，更新最终状态
+      scanResults.value.set(subscriptionId, finalResponse)
+    } finally {
+      // 清理
+      scanningSubscriptions.value.delete(subscriptionId)
+      pollingControllers.value.delete(subscriptionId)
+    }
+  }
+
+  function cancelScan(subscriptionId: string): void {
+    const controller = pollingControllers.value.get(subscriptionId)
+    if (controller) {
+      controller.abort()
+      pollingControllers.value.delete(subscriptionId)
+    }
+    scanningSubscriptions.value.delete(subscriptionId)
+  }
+
+  function cancelAllScans(): void {
+    pollingControllers.value.forEach((controller) => {
+      controller.abort()
+    })
+    pollingControllers.value.clear()
+    scanningSubscriptions.value.clear()
+  }
+
   return {
     // 列表
     items,
@@ -435,6 +532,9 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
     deleteConfirmVisible,
     deletingSubscriptionId,
     deletingSubscriptionName,
+    // 扫描状态
+    scanningSubscriptions,
+    scanResults,
     // 方法
     loadList,
     openCreateForm,
@@ -454,5 +554,12 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
     updateFilterMonitoringMode,
     updateSort,
     cancelActiveRequests,
+    // 扫描方法
+    isScanningSubscription,
+    getScanResult,
+    clearScanResult,
+    triggerScan,
+    cancelScan,
+    cancelAllScans,
   }
 })

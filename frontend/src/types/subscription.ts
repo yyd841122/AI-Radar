@@ -219,3 +219,78 @@ export const MONITORING_MODE_META: Record<MonitoringMode, MonitoringModeMeta> = 
     description: '宽泛领域热点发现，适合探索性监控，可能产生更多结果',
   },
 }
+
+// ============================================================
+// 扫描相关类型
+// ============================================================
+
+// --- 扫描状态枚举 ---
+export type ScanStatus = 'pending' | 'running' | 'partial_success' | 'success' | 'failed' | 'cancelled'
+
+// --- 扫描状态标签 ---
+export const SCAN_STATUS_LABELS: Record<ScanStatus, string> = {
+  pending: '等待中',
+  running: '扫描中',
+  partial_success: '部分成功',
+  success: '成功',
+  failed: '失败',
+  cancelled: '已取消',
+}
+
+// --- 扫描状态颜色 ---
+export const SCAN_STATUS_TYPES: Record<ScanStatus, 'info' | 'success' | 'warning' | 'error' | 'default'> = {
+  pending: 'default',
+  running: 'info',
+  partial_success: 'warning',
+  success: 'success',
+  failed: 'error',
+  cancelled: 'default',
+}
+
+// --- 单数据源扫描结果 ---
+export interface ScanSourceRunBrief {
+  source_id: string
+  source_code: string
+  source_name: string
+  status: string
+  items_fetched: number
+  items_inserted: number
+  error_code: string | null
+}
+
+// --- 扫描任务响应 ---
+export interface ScanRunResponse {
+  id: string
+  subscription_id: string
+  status: ScanStatus
+  trigger_type: string
+  started_at: string | null
+  finished_at: string | null
+  source_count: number
+  success_source_count: number
+  failed_source_count: number
+  fetched_count: number
+  inserted_count: number
+  duplicate_count: number
+  source_runs: ScanSourceRunBrief[]
+  events_scored: number
+  event_score_failed: number
+  matches_scored: number
+}
+
+// --- 扫描触发接受响应（异步模式）---
+export interface ScanTriggerAcceptedResponse {
+  scan_run_id: string
+  subscription_id: string
+  status: ScanStatus
+  message: string
+}
+
+// --- 扫描历史列表响应 ---
+export interface ScanRunListResponse {
+  items: ScanRunResponse[]
+  page: number
+  page_size: number
+  total: number
+  total_pages: number
+}

@@ -152,6 +152,29 @@
 
             <!-- 右侧：操作按钮 -->
             <div class="subscription-actions">
+              <!-- 立即扫描按钮 -->
+              <n-tooltip trigger="hover">
+                <template #trigger>
+                  <n-button
+                    size="small"
+                    quaternary
+                    circle
+                    :type="getScanButtonType(item)"
+                    :loading="store.isScanningSubscription(item.id)"
+                    :disabled="!item.enabled || store.isScanningSubscription(item.id)"
+                    @click.stop="handleScan(item)"
+                  >
+                    <template #icon>
+                      <n-icon>
+                        <SpinnerIcon v-if="store.isScanningSubscription(item.id)" />
+                        <ScanIcon v-else />
+                      </n-icon>
+                    </template>
+                  </n-button>
+                </template>
+                {{ getScanButtonTooltip(item) }}
+              </n-tooltip>
+
               <n-tooltip trigger="hover">
                 <template #trigger>
                   <n-button
@@ -204,6 +227,29 @@
                 </template>
                 删除订阅
               </n-tooltip>
+            </div>
+          </div>
+
+          <!-- 扫描结果展示 -->
+          <div v-if="store.getScanResult(item.id)" class="scan-result">
+            <div class="scan-result-header">
+              <n-tag :type="getScanResultTagType(store.getScanResult(item.id)!.status)" size="small">
+                {{ getScanResultLabel(store.getScanResult(item.id)!.status) }}
+              </n-tag>
+              <span class="scan-result-time">
+                {{ formatScanTime(store.getScanResult(item.id)!) }}
+              </span>
+            </div>
+            <div class="scan-result-stats">
+              <span class="stat-item" title="抓取数据">
+                📥 {{ store.getScanResult(item.id)!.fetched_count }}
+              </span>
+              <span class="stat-item" title="新增内容">
+                ➕ {{ store.getScanResult(item.id)!.inserted_count }}
+              </span>
+              <span class="stat-item" v-if="store.getScanResult(item.id)!.failed_source_count > 0" title="失败数据源" style="color: #d03050">
+                ⚠️ {{ store.getScanResult(item.id)!.failed_source_count }} 失败
+              </span>
             </div>
           </div>
         </n-card>
@@ -271,7 +317,7 @@ import {
   NTooltip,
   NModal,
 } from 'naive-ui'
-import type { Subscription } from '@/types/subscription'
+import type { Subscription, ScanRunResponse } from '@/types/subscription'
 import {
   getSubscriptionStatusMeta,
   MONITORING_MODE_META,
@@ -316,6 +362,18 @@ const PauseIcon = defineComponent({
 const PlayIcon = defineComponent({
   render: () => h('svg', { xmlns: 'http://www.w3.org/2000/svg', viewBox: '0 0 24 24', fill: 'currentColor', style: 'width:1em;height:1em' }, [
     h('path', { d: 'M8 5v14l11-7z' })
+  ])
+})
+
+const ScanIcon = defineComponent({
+  render: () => h('svg', { xmlns: 'http://www.w3.org/2000/svg', viewBox: '0 0 24 24', fill: 'currentColor', style: 'width:1em;height:1em' }, [
+    h('path', { d: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z' })
+  ])
+})
+
+const SpinnerIcon = defineComponent({
+  render: () => h('svg', { xmlns: 'http://www.w3.org/2000/svg', viewBox: '0 0 24 24', fill: 'currentColor', style: 'width:1em;height:1em;animation:spin 1s linear infinite' }, [
+    h('path', { d: 'M12 4V2A10 10 0 0 0 2 12h2a8 8 0 0 1 8-8z' })
   ])
 })
 
@@ -371,7 +429,83 @@ function getSortModeLabel(mode: string): string {
   return SORT_MODE_LABELS[mode as keyof typeof SORT_MODE_LABELS] || mode
 }
 
+// --- 扫描辅助函数 ---
+function getScanButtonType(item: Subscription): 'primary' | 'info' | 'default' {
+  if (!item.enabled) return 'default'
+  if (store.isScanningSubscription(item.id)) return 'info'
+  return 'primary'
+}
+
+function getScanButtonTooltip(item: Subscription): string {
+  if (!item.enabled) return '请先启用订阅'
+  if (store.isScanningSubscription(item.id)) return '扫描中...'
+  return '立即扫描'
+}
+
+function getScanResultTagType(status: string): 'success' | 'warning' | 'error' | 'info' | 'default' {
+  if (status === 'success') return 'success'
+  if (status === 'partial_success') return 'warning'
+  if (status === 'failed') return 'error'
+  if (status === 'running') return 'info'
+  return 'default'
+}
+
+function getScanResultLabel(status: string): string {
+  const labels: Record<string, string> = {
+    pending: '等待中',
+    running: '扫描中',
+    success: '成功',
+    partial_success: '部分成功',
+    failed: '失败',
+    cancelled: '已取消',
+  }
+  return labels[status] || status
+}
+
+function formatScanTime(response: ScanRunResponse): string {
+  if (response.finished_at) {
+    const date = new Date(response.finished_at)
+    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  }
+  if (response.started_at) {
+    const date = new Date(response.started_at)
+    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' 开始'
+  }
+  return ''
+}
+
 // --- 事件处理 ---
+async function handleScan(item: Subscription) {
+  if (!item.enabled) {
+    message.warning('请先启用订阅')
+    return
+  }
+  if (store.isScanningSubscription(item.id)) {
+    return
+  }
+
+  try {
+    await store.triggerScan(item.id)
+    const result = store.getScanResult(item.id)
+    if (result) {
+      if (result.status === 'success') {
+        message.success(`扫描完成：抓取 ${result.fetched_count} 条，新增 ${result.inserted_count} 条`)
+      } else if (result.status === 'partial_success') {
+        message.warning(`扫描部分成功：${result.success_source_count} 个数据源成功，${result.failed_source_count} 个失败`)
+      } else if (result.status === 'failed') {
+        message.error('扫描失败，请稍后重试')
+      }
+    }
+  } catch (err) {
+    const apiErr = err as { message?: string; code?: string }
+    if (apiErr.code === 'scan_in_progress') {
+      message.warning('扫描正在进行中，请稍后再试')
+    } else {
+      message.error(apiErr.message || '扫描启动失败')
+    }
+  }
+}
+
 function onSearchInput() {
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
@@ -488,6 +622,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (searchTimer) clearTimeout(searchTimer)
   store.cancelActiveRequests()
+  store.cancelAllScans()
   if (resizeHandler) {
     window.removeEventListener('resize', resizeHandler)
   }
@@ -623,6 +758,42 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 4px;
   flex-shrink: 0;
+}
+
+/* 扫描结果样式 */
+.scan-result {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-color, #f0f0f0);
+}
+
+.scan-result-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.scan-result-time {
+  font-size: 12px;
+  color: var(--text-color-3, #999);
+}
+
+.scan-result-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.stat-item {
+  font-size: 12px;
+  color: var(--text-color-2, #666);
+}
+
+/* 旋转动画 */
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 .subscriptions-pagination {

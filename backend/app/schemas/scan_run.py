@@ -76,3 +76,12 @@ class ScanTriggerResponse(BaseModel):
     events_scored: int = 0
     event_score_failed: int = 0
     matches_scored: int = 0
+
+
+class ScanTriggerAcceptedResponse(BaseModel):
+    """异步触发扫描响应（仅返回任务 ID 和接受状态）"""
+
+    scan_run_id: UUID
+    subscription_id: UUID
+    status: ScanStatus = ScanStatus.PENDING
+    message: str = "Scan accepted and running in background"
