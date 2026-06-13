@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import require_admin
 from app.core.exceptions import DatabaseConflictError, DatabaseError, SubscriptionNotFoundError
 from app.db.session import get_db
 from app.models.enums import MonitoringMode
@@ -21,7 +22,11 @@ from app.schemas.subscription import (
 from app.services.scheduler_service import get_scheduler_service
 from app.services.subscription import SubscriptionService
 
-router = APIRouter(prefix="/api/subscriptions", tags=["subscriptions"])
+router = APIRouter(
+    prefix="/api/subscriptions",
+    tags=["subscriptions"],
+    dependencies=[Depends(require_admin)],
+)
 
 
 def _get_service(session: Annotated[AsyncSession, Depends(get_db)]) -> SubscriptionService:

@@ -13,6 +13,7 @@ import app.models  # noqa: F401 — ensure models registered with Base.metadata 
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
+from tests._auth import TEST_ADMIN_PASSWORD, TEST_ADMIN_USERNAME, make_test_env_overrides
 
 
 @pytest.fixture
@@ -45,6 +46,12 @@ async def engine(db_url):
 async def client(engine, monkeypatch):
     """创建 httpx AsyncClient，使用独立 Session 工厂"""
 
+    # 注入测试认证环境变量
+    from app.core import config as _config
+    _config._settings = None
+    for key, value in make_test_env_overrides().items():
+        monkeypatch.setenv(key, value)
+
     test_session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
     # 确保模块级 engine/session_factory 指向测试引擎
@@ -64,7 +71,13 @@ async def client(engine, monkeypatch):
     app.dependency_overrides[get_db] = override_get_db
 
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(transport=transport, base_url="http://test", follow_redirects=False) as ac:
+        # 自动登录
+        resp = await ac.post(
+            "/api/auth/login",
+            json={"username": TEST_ADMIN_USERNAME, "password": TEST_ADMIN_PASSWORD},
+        )
+        assert resp.status_code == 200, f"test login failed: {resp.text}"
         yield ac
 
     app.dependency_overrides.clear()

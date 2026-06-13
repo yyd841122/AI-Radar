@@ -1,5 +1,7 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
 
+import { emitAuthUnauthorized } from '@/utils/authEvents'
+
 export interface FeishuConfigMasked {
   enabled: boolean
   webhook_url: string
@@ -67,12 +69,13 @@ export async function fetchNotificationSettings(): Promise<NotificationSettingsR
   try {
     const response = await fetch(`${API_BASE_URL}/api/settings/notifications`, {
       signal: controller.signal,
+      credentials: 'include',
     })
 
     clearTimeout(timeoutId)
 
     if (!response.ok) {
-      throw new SettingsApiError(`HTTP ${response.status}`, response.status)
+      throw new SettingsApiError(`HTTP ${response.status}`, response.status); if (response.status === 401) emitAuthUnauthorized({ reason: 'unauthenticated', source: 'settings', url: response.url })
     }
 
     const data: unknown = await response.json()
@@ -101,6 +104,7 @@ export async function updateNotificationSettings(
       },
       body: JSON.stringify(request),
       signal: controller.signal,
+      credentials: 'include',
     })
 
     clearTimeout(timeoutId)
@@ -108,7 +112,7 @@ export async function updateNotificationSettings(
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}))
       const message = errorData.detail || `HTTP ${response.status}`
-      throw new SettingsApiError(message, response.status)
+      throw new SettingsApiError(message, response.status); if (response.status === 401) emitAuthUnauthorized({ reason: 'unauthenticated', source: 'settings', url: response.url })
     }
 
     const data: unknown = await response.json()

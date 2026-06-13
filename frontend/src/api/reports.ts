@@ -15,6 +15,7 @@ import type {
   ReportListResponse,
   ReportQueryParams,
 } from '@/types/report'
+import { emitAuthUnauthorized } from '@/utils/authEvents'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
 
@@ -74,6 +75,10 @@ async function buildApiError(response: Response): Promise<ReportApiError> {
     code = 'not_found'
   }
 
+  if (status === 401) {
+    emitAuthUnauthorized({ reason: 'unauthenticated', source: 'reports', url: response.url })
+  }
+
   return new ReportApiError(message, status, code)
 }
 
@@ -85,6 +90,7 @@ async function requestJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   try {
     const response = await fetch(url, {
       signal,
+      credentials: 'include',
       headers: { Accept: 'application/json' },
     })
 

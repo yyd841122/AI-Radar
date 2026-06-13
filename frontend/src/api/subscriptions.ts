@@ -21,6 +21,8 @@ import type {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
 
+import { emitAuthUnauthorized } from '@/utils/authEvents'
+
 // --- 错误类型 ---
 
 export class SubscriptionApiError extends Error {
@@ -75,6 +77,10 @@ async function buildApiError(response: Response): Promise<SubscriptionApiError> 
     code = 'not_found'
   }
 
+  if (status === 401) {
+    emitAuthUnauthorized({ reason: 'unauthenticated', source: 'subscriptions', url: response.url })
+  }
+
   return new SubscriptionApiError(message, status, code)
 }
 
@@ -91,6 +97,7 @@ async function requestJson<T>(
   try {
     const mergedOptions: RequestInit = {
       ...options,
+      credentials: 'include',
       signal: signal || controller.signal,
       headers: {
         'Accept': 'application/json',

@@ -5,9 +5,14 @@
 
 from fastapi import APIRouter, Depends
 
+from app.core.auth import require_admin
 from app.services.scheduler_service import get_scheduler_service
 
-router = APIRouter(prefix="/api/scheduler", tags=["scheduler"])
+router = APIRouter(
+    prefix="/api/scheduler",
+    tags=["scheduler"],
+    dependencies=[Depends(require_admin)],
+)
 
 
 def _get_scheduler():

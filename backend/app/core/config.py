@@ -65,6 +65,22 @@ class Settings(BaseSettings):
     EMAIL_USE_TLS: bool = True
     EMAIL_TIMEOUT_SECONDS: int = 10
 
+    # === 认证与授权（单管理员） ===
+    # JWT 签名密钥。生产环境必须显式提供；开发环境若未提供则使用不安全的占位并允许启动。
+    AUTH_JWT_SECRET: str = ""
+    # JWT 算法。锁定 HS256。
+    AUTH_JWT_ALGORITHM: str = "HS256"
+    # 登录会话有效期（秒）。默认 12 小时。
+    AUTH_SESSION_MAX_AGE_SECONDS: int = 12 * 60 * 60
+    # 登录 Cookie 名称。
+    AUTH_COOKIE_NAME: str = "ai_radar_session"
+    # Cookie SameSite 策略。默认 Lax（既防 CSRF 又允许同站导航）。
+    AUTH_COOKIE_SAMESITE: str = "lax"
+    # 管理员用户名。
+    ADMIN_USERNAME: str = "admin"
+    # 管理员密码哈希（bcrypt）。生产环境必须显式提供。
+    ADMIN_PASSWORD_HASH: str = ""
+
 
 _settings: Settings | None = None
 

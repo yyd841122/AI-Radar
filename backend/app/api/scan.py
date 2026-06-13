@@ -12,6 +12,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import require_admin
 from app.core.exceptions import SubscriptionNotFoundError
 from app.core.scan_exceptions import (
     ActiveSearchStrategyRequiredError,
@@ -49,7 +50,11 @@ MAX_MANUAL_WINDOW_HOURS = 168  # 7 天
 # 首次扫描默认回看窗口
 DEFAULT_FIRST_SCAN_WINDOW_HOURS = 24
 
-router = APIRouter(prefix="/api", tags=["scan"])
+router = APIRouter(
+    prefix="/api",
+    tags=["scan"],
+    dependencies=[Depends(require_admin)],
+)
 
 
 def _to_http(exc: Exception) -> HTTPException:

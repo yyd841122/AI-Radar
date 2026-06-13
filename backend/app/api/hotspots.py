@@ -13,13 +13,18 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import require_admin
 from app.core.exceptions import DatabaseError, NotFoundError, SubscriptionNotFoundError
 from app.db.session import get_db
 from app.models.enums import VerificationStatus
 from app.schemas.hotspot import HotspotDetailWithSources, HotspotListResponse
 from app.services.hotspot_query import HotspotQueryService
 
-router = APIRouter(prefix="/api/hotspots", tags=["hotspots"])
+router = APIRouter(
+    prefix="/api/hotspots",
+    tags=["hotspots"],
+    dependencies=[Depends(require_admin)],
+)
 
 
 def _get_service(session: Annotated[AsyncSession, Depends(get_db)]) -> HotspotQueryService:

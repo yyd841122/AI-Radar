@@ -5,6 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import require_admin
 from app.core.exceptions import (
     ActiveSearchStrategyNotFoundError,
     AIInvalidStructuredOutputError,
@@ -28,7 +29,11 @@ from app.schemas.search_strategy import (
 )
 from app.services.search_strategy import SearchStrategyService
 
-router = APIRouter(prefix="/api", tags=["search-strategies"])
+router = APIRouter(
+    prefix="/api",
+    tags=["search-strategies"],
+    dependencies=[Depends(require_admin)],
+)
 
 
 def _err(code: int, exc: Exception, msg: str | None = None) -> HTTPException:

@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import require_admin
 from app.db.session import get_db
 from app.models.enums import NotificationChannel, NotificationDeliveryStatus
 from app.repositories.notification import NotificationRepository
@@ -18,7 +19,11 @@ from app.schemas.notification import (
     NotificationListResponse,
 )
 
-router = APIRouter(prefix="/api/notifications", tags=["notifications"])
+router = APIRouter(
+    prefix="/api/notifications",
+    tags=["notifications"],
+    dependencies=[Depends(require_admin)],
+)
 
 
 @router.get("", response_model=NotificationListResponse)

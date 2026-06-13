@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.api.hotspots import router as hotspots_router
 from app.api.notifications import router as notifications_router
@@ -16,6 +17,7 @@ from app.api.search_strategies import router as search_strategies_router
 from app.api.settings import router as settings_router
 from app.api.subscriptions import router as subscriptions_router
 from app.api.data_sources import router as data_sources_router
+from app.core.auth import validate_auth_configuration
 from app.core.config import get_settings
 from app.core.logging import setup_logging
 from app.db.session import dispose_engine, get_db
@@ -32,6 +34,9 @@ async def lifespan(app: FastAPI):
 
     # 启动时：验证数据库配置可用（不执行 Migration，不执行 create_all）
     logger.info("Application starting, database config validated")
+
+    # 启动时：验证认证配置（生产环境必须显式提供 Secret 与 Hash）
+    validate_auth_configuration(settings)
 
     # 启动调度器并恢复启用订阅任务
     scheduler = get_scheduler_service()
@@ -68,7 +73,10 @@ app.add_middleware(
 )
 
 # 注册路由
+# 公开路由：健康检查 + 认证
 app.include_router(health_router)
+app.include_router(auth_router)
+# 受保护路由：管理 API
 app.include_router(scheduler_router)
 app.include_router(subscriptions_router)
 app.include_router(search_strategies_router)

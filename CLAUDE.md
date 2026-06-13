@@ -147,3 +147,38 @@ npm run build
 **每个新任务开始前必须优先阅读 `docs/mvp-decision-lock.md`。**
 
 如果 PRD 与决策锁定文档存在冲突，以 `docs/mvp-decision-lock.md` 为准，并在输出中报告冲突，不得擅自选择第三套方案。
+
+## 认证与访问控制（v0.1 锁定）
+
+**方案**：单管理员 + HttpOnly Cookie + 服务端 JWT 签名。
+
+- 登录接口：`POST /api/auth/login`（公开）
+- 登出接口：`POST /api/auth/logout`（公开）
+- 当前状态：`GET /api/auth/me`（公开；未登录返回 401）
+- 公开接口：`/api/health`、上述 3 个 auth 端点
+- 受保护接口：所有其他 `/api/...` 管理 API
+- Cookie 名称：`ai_radar_session`（可由 `AUTH_COOKIE_NAME` 覆盖）
+- 签名算法：HS256（锁定）
+- 默认有效期：12 小时（`AUTH_SESSION_MAX_AGE_SECONDS`）
+- SameSite：lax（默认，dev / prod 一致）
+- Secure：生产环境 True，开发环境 False
+- 密码哈希：bcrypt（`bcrypt>=4,<5`）
+- 启动校验：生产环境拒绝弱默认 Secret（`AUTH_JWT_SECRET`）与默认 Hash（`ADMIN_PASSWORD_HASH`）
+- 内部 Scheduler / 通知 / 扫描走 Service，不通过 HTTP 调用自身 API，不受 401 保护影响
+
+**管理员凭据来源**：
+
+- `ADMIN_USERNAME`（默认 `admin`）
+- `ADMIN_PASSWORD_HASH`（bcrypt 哈希）
+- 通过 `python -m app.scripts.hash_password` 生成哈希
+
+**前端**：
+
+- `LoginView`（`/login`）
+- 路由 `meta.public=true` 标记公开页面
+- 路由 guard 拦截未登录访问管理页面
+- `authEvents` 事件总线统一拦截 401
+- 401 时清理状态 + 跳 `/login?redirect=...`
+- 健康检查接口 `fetchHealth` 失败不触发认证跳转
+- 登出按钮在头部右上角下拉菜单
+- 移动端登录页适配（响应式 + 大屏间距）

@@ -1,5 +1,7 @@
 /** AI Hot Radar - Data Source API Client */
 
+import { emitAuthUnauthorized } from '@/utils/authEvents'
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || ""
 
 // --- Types ---
@@ -80,12 +82,13 @@ export async function fetchDataSources(): Promise<DataSourceListResponse> {
   try {
     const response = await fetch(`${API_BASE_URL}/api/data-sources`, {
       signal: controller.signal,
+      credentials: 'include',
     })
 
     clearTimeout(timeoutId)
 
     if (!response.ok) {
-      throw new DataSourceApiError(`HTTP ${response.status}`, response.status)
+      throw new DataSourceApiError(`HTTP ${response.status}`, response.status); if (response.status === 401) emitAuthUnauthorized({ reason: 'unauthenticated', source: 'sources', url: response.url })
     }
 
     const data: unknown = await response.json()
@@ -107,6 +110,7 @@ export async function fetchDataSource(sourceId: string): Promise<DataSourceDetai
   try {
     const response = await fetch(`${API_BASE_URL}/api/data-sources/${sourceId}`, {
       signal: controller.signal,
+      credentials: 'include',
     })
 
     clearTimeout(timeoutId)
@@ -115,7 +119,7 @@ export async function fetchDataSource(sourceId: string): Promise<DataSourceDetai
       if (response.status === 404) {
         throw new DataSourceApiError("数据源不存在", 404)
       }
-      throw new DataSourceApiError(`HTTP ${response.status}`, response.status)
+      throw new DataSourceApiError(`HTTP ${response.status}`, response.status); if (response.status === 401) emitAuthUnauthorized({ reason: 'unauthenticated', source: 'sources', url: response.url })
     }
 
     const data: unknown = await response.json()
@@ -142,6 +146,7 @@ export async function createDataSource(data: DataSourceCreate): Promise<DataSour
       },
       body: JSON.stringify(data),
       signal: controller.signal,
+      credentials: 'include',
     })
 
     clearTimeout(timeoutId)
@@ -149,7 +154,7 @@ export async function createDataSource(data: DataSourceCreate): Promise<DataSour
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}))
       const message = (errorData as { detail?: string }).detail || `HTTP ${response.status}`
-      throw new DataSourceApiError(message, response.status)
+      throw new DataSourceApiError(message, response.status); if (response.status === 401) emitAuthUnauthorized({ reason: 'unauthenticated', source: 'sources', url: response.url })
     }
 
     const result: unknown = await response.json()
@@ -179,6 +184,7 @@ export async function updateDataSource(
       },
       body: JSON.stringify(data),
       signal: controller.signal,
+      credentials: 'include',
     })
 
     clearTimeout(timeoutId)
@@ -186,7 +192,7 @@ export async function updateDataSource(
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}))
       const message = (errorData as { detail?: string }).detail || `HTTP ${response.status}`
-      throw new DataSourceApiError(message, response.status)
+      throw new DataSourceApiError(message, response.status); if (response.status === 401) emitAuthUnauthorized({ reason: 'unauthenticated', source: 'sources', url: response.url })
     }
 
     const result: unknown = await response.json()
@@ -212,6 +218,7 @@ export async function toggleDataSource(sourceId: string, enabled: boolean): Prom
         "Content-Type": "application/json",
       },
       signal: controller.signal,
+      credentials: 'include',
     })
 
     clearTimeout(timeoutId)
@@ -219,7 +226,7 @@ export async function toggleDataSource(sourceId: string, enabled: boolean): Prom
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}))
       const message = (errorData as { detail?: string }).detail || `HTTP ${response.status}`
-      throw new DataSourceApiError(message, response.status)
+      throw new DataSourceApiError(message, response.status); if (response.status === 401) emitAuthUnauthorized({ reason: 'unauthenticated', source: 'sources', url: response.url })
     }
 
     const result: unknown = await response.json()
@@ -242,6 +249,7 @@ export async function deleteDataSource(sourceId: string): Promise<void> {
     const response = await fetch(`${API_BASE_URL}/api/data-sources/${sourceId}`, {
       method: "DELETE",
       signal: controller.signal,
+      credentials: 'include',
     })
 
     clearTimeout(timeoutId)
@@ -252,7 +260,7 @@ export async function deleteDataSource(sourceId: string): Promise<void> {
       }
       const errorData = await response.json().catch(() => ({}))
       const message = (errorData as { detail?: string }).detail || `HTTP ${response.status}`
-      throw new DataSourceApiError(message, response.status)
+      throw new DataSourceApiError(message, response.status); if (response.status === 401) emitAuthUnauthorized({ reason: 'unauthenticated', source: 'sources', url: response.url })
     }
   } catch (err) {
     clearTimeout(timeoutId)

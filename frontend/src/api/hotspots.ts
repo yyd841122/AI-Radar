@@ -17,6 +17,7 @@ import type {
   HotspotQueryParams,
   SubscriptionHotspotQueryParams,
 } from '@/types/hotspot'
+import { emitAuthUnauthorized } from '@/utils/authEvents'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || ''
 
@@ -76,6 +77,10 @@ async function buildApiError(response: Response): Promise<HotspotApiError> {
     code = 'not_found'
   }
 
+  if (status === 401) {
+    emitAuthUnauthorized({ reason: 'unauthenticated', source: 'hotspots', url: response.url })
+  }
+
   return new HotspotApiError(message, status, code)
 }
 
@@ -87,6 +92,7 @@ async function requestJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   try {
     const response = await fetch(url, {
       signal,
+      credentials: 'include',
       headers: { Accept: 'application/json' },
     })
 

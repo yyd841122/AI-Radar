@@ -14,6 +14,7 @@ export async function fetchHealth(): Promise<HealthResponse> {
   try {
     const response = await fetch(`${API_BASE_URL}/api/health`, {
       signal: controller.signal,
+      credentials: 'include', // 公开接口也带 cookie，避免后续需要时漏改
     })
 
     if (!response.ok) {

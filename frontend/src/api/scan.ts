@@ -13,6 +13,7 @@ import type {
   ScanTriggerAcceptedResponse,
   ScanStatus,
 } from '@/types/subscription'
+import { emitAuthUnauthorized } from '@/utils/authEvents'
 
 export type {
   ScanRunResponse,
@@ -88,6 +89,8 @@ async function buildApiError(response: Response): Promise<ScanApiError> {
   } else if (status === 400) {
     message = '无法执行扫描：订阅未启用或缺少搜索策略'
     code = 'bad_request'
+  } else if (status === 401) {
+    emitAuthUnauthorized({ reason: 'unauthenticated', source: 'scan', url: response.url })
   }
 
   return new ScanApiError(message, status, code)
@@ -106,6 +109,7 @@ async function requestJson<T>(
   try {
     const mergedOptions: RequestInit = {
       ...options,
+      credentials: 'include',
       signal: signal || controller.signal,
       headers: {
         'Accept': 'application/json',

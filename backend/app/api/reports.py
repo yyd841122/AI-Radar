@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
+from app.core.auth import require_admin
 from app.db.session import get_db
 from app.models.enums import ReportType
 from app.models.hotspot_event import HotspotEvent
@@ -20,7 +21,11 @@ from app.schemas.report import (
 )
 from app.services.report_service import ReportService
 
-router = APIRouter(prefix="/api/reports", tags=["reports"])
+router = APIRouter(
+    prefix="/api/reports",
+    tags=["reports"],
+    dependencies=[Depends(require_admin)],
+)
 
 
 async def _build_markdown_from_content(content: str | None, report_type: ReportType, title: str) -> str:

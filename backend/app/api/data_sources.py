@@ -10,6 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import require_admin
 from app.db.session import get_db
 from app.models.data_source import DataSource
 from app.repositories.data_source import DataSourceRepository
@@ -21,7 +22,11 @@ from app.schemas.data_source import (
 )
 from app.sources.registry import list_registered
 
-router = APIRouter(prefix="/api/data-sources", tags=["data-sources"])
+router = APIRouter(
+    prefix="/api/data-sources",
+    tags=["data-sources"],
+    dependencies=[Depends(require_admin)],
+)
 
 logger = logging.getLogger(__name__)
 

@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth import require_admin
 from app.db.session import get_db
 from app.repositories.system_setting import (
     SystemSettingRepository,
@@ -41,7 +42,11 @@ from app.schemas.settings import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/settings", tags=["settings"])
+router = APIRouter(
+    prefix="/api/settings",
+    tags=["settings"],
+    dependencies=[Depends(require_admin)],
+)
 
 
 def _parse_bool(value: str | None) -> bool:
