@@ -24,13 +24,14 @@ def _get_scheduler():
 async def get_scheduler_status(scheduler=Depends(_get_scheduler)):
     """获取调度器状态。
 
-    返回调度器运行状态、任务数量和任务列表摘要。
+    返回调度器运行状态、任务数量、任务列表摘要，以及单实例锁持有情况。
     """
     status = scheduler.get_status()
     return {
         "running": status["running"],
         "job_count": status["job_count"],
         "jobs": status["jobs"],
+        "lock_held": status.get("lock_held", False),
     }
 
 

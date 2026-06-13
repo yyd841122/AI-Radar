@@ -1,6 +1,8 @@
 """AI Hot Radar - Scheduler Service 测试
 
 使用临时数据库和 Fake ScanOrchestrator，不访问真实网络。
+
+T032 起：默认 SCHEDULER_ENABLED=False 旁路文件锁；需要 lock 行为的用例单独注入 SchedulerLock。
 """
 
 import uuid
@@ -10,6 +12,8 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.core.config import get_settings
+from app.core.scheduler_lock import SchedulerLock
 from app.db.init_db import init_test_db
 from app.models.enums import MonitoringMode
 from app.models.subscription import Subscription
@@ -49,11 +53,22 @@ async def db_session() -> AsyncSession:
 @pytest_asyncio.fixture
 async def scheduler(db_session: AsyncSession) -> SchedulerService:
     """创建调度器实例（不启动）。"""
+    # T032：测试环境默认禁用 Scheduler，避免文件锁污染
+    from app.core import config as _config
+    _config._settings = None
+    import os
+    os.environ["SCHEDULER_ENABLED"] = "false"
+    get_settings()  # 重新加载以应用 env
+
     svc = SchedulerService(db_session)
     # 重置全局单例
     set_scheduler_service(svc)
     yield svc
     set_scheduler_service(None)
+    # 清理 env，避免污染后续测试
+    os.environ.pop("SCHEDULER_ENABLED", None)
+    _config._settings = None
+    get_settings()
 
 
 @pytest_asyncio.fixture
@@ -304,24 +319,75 @@ class TestLifecycle:
     """生命周期测试。"""
 
     @pytest.mark.asyncio
-    async def test_start_and_shutdown(self, scheduler: SchedulerService):
-        """测试启动和关闭（需要异步上下文）。"""
-        assert not scheduler.scheduler.running
+    async def test_start_and_shutdown(self, db_session: AsyncSession, tmp_path):
+        """测试启动和关闭（需要异步上下文）。
 
-        scheduler.start()
-        assert scheduler.scheduler.running
+        T032：使用注入的 lock 对象，避开全局 SCHEDULER_ENABLED 旁路。
+        """
+        from app.core import config as _config
+        import os
+        _config._settings = None
+        os.environ.pop("SCHEDULER_ENABLED", None)
+        get_settings()
 
-        scheduler.shutdown(wait=False)
+        lock = SchedulerLock(tmp_path / "scheduler.lock")
+        svc = SchedulerService(db_session, lock=lock)
+        assert not svc.scheduler.running
+
+        svc.start()
+        assert svc.scheduler.running
+        assert svc.is_lock_owner is True
+
+        svc.shutdown(wait=False)
         # shutdown 是异步的，状态可能需要一点时间更新
         # 只验证不抛出异常即可
+        assert svc.is_lock_owner is False
+        _config._settings = None
+        get_settings()
 
     @pytest.mark.asyncio
-    async def test_shutdown_idempotent(self, scheduler: SchedulerService):
+    async def test_shutdown_idempotent(self, db_session: AsyncSession, tmp_path):
         """测试多次关闭不报错。"""
-        scheduler.shutdown(wait=False)
-        scheduler.shutdown(wait=False)
-        scheduler.shutdown(wait=False)
+        from app.core import config as _config
+        import os
+        _config._settings = None
+        os.environ.pop("SCHEDULER_ENABLED", None)
+        get_settings()
+
+        lock = SchedulerLock(tmp_path / "scheduler.lock")
+        svc = SchedulerService(db_session, lock=lock)
+        svc.shutdown(wait=False)
+        svc.shutdown(wait=False)
+        svc.shutdown(wait=False)
         # 不应抛出异常
+        _config._settings = None
+        get_settings()
+
+    @pytest.mark.asyncio
+    async def test_start_skips_when_disabled(self, db_session: AsyncSession, tmp_path):
+        """T032：SCHEDULER_ENABLED=False 时不获取锁、不启动 Scheduler。"""
+        from app.core import config as _config
+        import os
+        _config._settings = None
+        os.environ["SCHEDULER_ENABLED"] = "false"
+        get_settings()
+
+        lock = SchedulerLock(tmp_path / "scheduler.lock")
+        svc = SchedulerService(db_session, lock=lock)
+        svc.start()
+        # 锁未获取
+        assert svc.is_lock_owner is False
+        # scheduler 未启动
+        assert svc.scheduler.running is False
+        # 锁文件未创建
+        assert not (tmp_path / "scheduler.lock").exists()
+
+        svc.shutdown(wait=False)  # 也不应抛错
+
+        # 清理
+        os.environ.pop("SCHEDULER_ENABLED", None)
+        _config._settings = None
+        get_settings()
 
 
 # ============================================================

@@ -1,12 +1,14 @@
 """AI Hot Radar - FastAPI 应用入口"""
 
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
+from app.api.data_sources import router as data_sources_router
 from app.api.health import router as health_router
 from app.api.hotspots import router as hotspots_router
 from app.api.notifications import router as notifications_router
@@ -16,7 +18,6 @@ from app.api.scheduler import router as scheduler_router
 from app.api.search_strategies import router as search_strategies_router
 from app.api.settings import router as settings_router
 from app.api.subscriptions import router as subscriptions_router
-from app.api.data_sources import router as data_sources_router
 from app.core.auth import validate_auth_configuration
 from app.core.config import get_settings
 from app.core.logging import setup_logging
@@ -39,10 +40,17 @@ async def lifespan(app: FastAPI):
     validate_auth_configuration(settings)
 
     # 启动调度器并恢复启用订阅任务
+    logger.info(
+        "Scheduler: enabled=%s lock_path=%s pid=%s",
+        settings.SCHEDULER_ENABLED,
+        settings.SCHEDULER_LOCK_PATH,
+        os.getpid(),
+    )
     scheduler = get_scheduler_service()
-    async for db in get_db():
-        await scheduler.startup_recovery(db)
-        break
+    if settings.SCHEDULER_ENABLED:
+        async for db in get_db():
+            await scheduler.startup_recovery(db)
+            break
     scheduler.start()
 
     yield

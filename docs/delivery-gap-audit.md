@@ -147,7 +147,7 @@ T026（2026-06-12，基线 `ac9e898`）识别了 13 项缺口并分为 P0/P1/P2�
 | 登录暴力破解保护 | ❌ | `/api/auth/login` 无失败锁定 / 限流 |
 | CSRF Token | ⚠️ | SameSite=Lax + JSON-only 端点：现实风险低，但非零 |
 | SQLite 适用性 | ✅ | MVP 单管理员、单服务、并发低，SQLite + WAL 够用 |
-| Scheduler 多实例重复执行 | ❌ | 未在代码层强制单实例；多个 `uvicorn` 进程会重复触发 |
+| Scheduler 多实例重复执行 | ✅ | 通过跨平台文件锁（`data/.scheduler.lock`）强制单实例；`SCHEDULER_ENABLED` / `SCHEDULER_LOCK_PATH` 可配置 |
 
 ### 3.1 优先级分组
 

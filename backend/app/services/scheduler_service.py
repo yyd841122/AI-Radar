@@ -1,17 +1,24 @@
 """AI Hot Radar - Scheduler Service
 
 定时扫描调度服务：管理 APScheduler，为启用订阅创建定时任务，到期调用 ScanOrchestrator。
+
+单实例保护：通过跨平台文件锁保证同一台服务器上仅一个进程实际启动 APScheduler；
+非 owner 进程仍可作为 API worker 运行，所有 job 管理 API 仍然可用。
 """
 
 import logging
+import os
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
+from app.core.scheduler_lock import SchedulerLock
 from app.repositories.subscription import SubscriptionRepository
 from app.services.scan_orchestrator import ScanOrchestrator
 
@@ -140,15 +147,22 @@ async def execute_scheduled_daily_report(subscription_id: uuid.UUID) -> None:
 class SchedulerService:
     """定时扫描调度服务。"""
 
-    def __init__(self, db_session: AsyncSession | None = None):
+    def __init__(
+        self,
+        db_session: AsyncSession | None = None,
+        lock: SchedulerLock | None = None,
+    ):
         """初始化调度器。
 
         Args:
             db_session: 数据库会话（用于启动恢复和任务执行时获取订阅状态）
+            lock: 单实例锁对象（可选；测试可注入自定义 lock；运行时由 start() 创建）
         """
         self._db_session = db_session
         self._scheduler: AsyncIOScheduler | None = None
         self._jobstore = SQLAlchemyJobStore(url=SCHEDULER_DB_URL)
+        self._lock: SchedulerLock | None = lock
+        self._is_lock_owner = False
 
     @property
     def scheduler(self) -> AsyncIOScheduler:
@@ -160,11 +174,104 @@ class SchedulerService:
             )
         return self._scheduler
 
+    @property
+    def is_lock_owner(self) -> bool:
+        """当前进程是否持有调度器单实例锁（即是否真正运行 Scheduler）。"""
+        return self._is_lock_owner
+
     def start(self) -> None:
-        """启动调度器。"""
-        if not self.scheduler.running:
-            self.scheduler.start()
-            logger.info("Scheduler started")
+        """启动调度器。
+
+        行为：
+        - 若 SCHEDULER_ENABLED=False：仅记录日志，**不**启动 Scheduler，所有 job 管理 API 仍可用。
+        - 否则尝试获取 SchedulerLock：
+          - 成功 → 启动 Scheduler，记录 acquired
+          - 失败 → 不启动 Scheduler，记录 skipped
+        - 多次调用幂等。
+        """
+        if self._is_lock_owner and self.scheduler.running:
+            return
+
+        settings = get_settings()
+
+        if not settings.SCHEDULER_ENABLED:
+            logger.info(
+                "Scheduler disabled (SCHEDULER_ENABLED=False); skipping startup. "
+                "Job management APIs remain available."
+            )
+            return
+
+        # 构造锁（运行时）
+        if self._lock is None:
+            lock_path = self._resolve_lock_path(settings.SCHEDULER_LOCK_PATH)
+            self._lock = SchedulerLock(lock_path)
+
+        # 尝试获取锁
+        logger.info(
+            "Scheduler lock: attempting acquire path=%s pid=%s",
+            self._lock.path,
+            os.getpid(),
+        )
+        try:
+            acquired = self._lock.acquire()
+        except OSError as e:
+            logger.error("Scheduler lock: failed to acquire file lock: %s", e)
+            raise
+
+        if not acquired:
+            logger.warning(
+                "Scheduler lock: skipped (held by another instance). "
+                "This process will run as a pure API worker."
+            )
+            return
+
+        # 成功获取，启动 Scheduler
+        self._is_lock_owner = True
+        try:
+            if not self.scheduler.running:
+                self.scheduler.start()
+            logger.info("Scheduler lock: acquired; scheduler started")
+        except Exception as e:
+            # 启动失败：释放锁并 re-raise
+            logger.error("Scheduler lock: releasing after start failure: %s", e)
+            self._is_lock_owner = False
+            try:
+                self._lock.release()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+
+    def shutdown(self, wait: bool = True) -> None:
+        """关闭调度器。
+
+        仅当本进程是 lock owner 时才真正关闭 Scheduler 并释放锁；
+        非 owner 调用是安全 no-op。
+        """
+        if not self._is_lock_owner:
+            # 非 owner：不调用 scheduler.shutdown()（避免影响他人持有的 lock）
+            logger.debug("Scheduler lock: release skipped (not owner)")
+            return
+
+        if self.scheduler.running:
+            self.scheduler.shutdown(wait=wait)
+            logger.info("Scheduler shutdown complete")
+
+        # 释放锁
+        if self._lock is not None:
+            try:
+                self._lock.release()
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Scheduler lock: release failed: %s", e)
+        self._is_lock_owner = False
+
+    @staticmethod
+    def _resolve_lock_path(raw_path: str) -> Path:
+        """解析锁文件路径：相对路径基于 backend/ 解析。"""
+        p = Path(raw_path)
+        if p.is_absolute():
+            return p
+        backend_dir = Path(__file__).resolve().parent.parent.parent
+        return (backend_dir / raw_path).resolve()
 
     async def startup_recovery(self, session: AsyncSession) -> None:
         """启动时恢复所有启用订阅的定时任务。
@@ -217,16 +324,6 @@ class SchedulerService:
                 continue
 
         logger.info("Startup recovery completed. Active jobs: %d", len(self.scheduler.get_jobs()))
-
-    def shutdown(self, wait: bool = True) -> None:
-        """关闭调度器。
-
-        Args:
-            wait: 是否等待运行中的任务完成
-        """
-        if self.scheduler.running:
-            self.scheduler.shutdown(wait=wait)
-            logger.info("Scheduler shutdown complete")
 
     def get_job_id(self, subscription_id: uuid.UUID) -> str:
         """生成稳定的任务 ID。"""
@@ -405,6 +502,7 @@ class SchedulerService:
             "running": self.scheduler.running,
             "job_count": len(subscription_jobs),
             "jobs": subscription_jobs,
+            "lock_held": self._is_lock_owner,
         }
 
     def get_subscription_job_status(self, subscription_id: uuid.UUID) -> dict | None:

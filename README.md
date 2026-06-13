@@ -65,6 +65,8 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 后端启动后访问：http://localhost:8000/api/health
 
+> **Scheduler 单实例保护**：同一台机器上仅首个启动的进程会获得文件锁并真正运行 APScheduler；其余进程仍可作为纯 API worker 处理 HTTP 请求。可通过 `SCHEDULER_ENABLED=false` 在测试环境旁路该机制。锁文件默认位于 `backend/data/.scheduler.lock`（可通过 `SCHEDULER_LOCK_PATH` 覆盖）。当前方案仅支持单服务器 / 本地文件系统，**不**支持 NFS / 多服务器部署。
+
 ## 前端安装和启动
 
 ```bash

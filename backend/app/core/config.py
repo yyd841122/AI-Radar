@@ -81,6 +81,14 @@ class Settings(BaseSettings):
     # 管理员密码哈希（bcrypt）。生产环境必须显式提供。
     ADMIN_PASSWORD_HASH: str = ""
 
+    # === 调度器单实例保护（v0.1 锁定） ===
+    # 是否允许当前进程启动 APScheduler 任务。
+    # 默认 True；测试可通过设置 False 旁路锁机制。
+    SCHEDULER_ENABLED: bool = True
+    # 调度器排他锁文件路径。相对路径基于 backend/ 解析。
+    # 多进程部署时所有 worker 必须共享同一文件系统（不支持 NFS）。
+    SCHEDULER_LOCK_PATH: str = "./data/.scheduler.lock"
+
 
 _settings: Settings | None = None
 
