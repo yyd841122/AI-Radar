@@ -1,393 +1,410 @@
 # AI Hot Radar — 交付缺口审计报告
 
-> **任务编号**: T026  
-> **审计日期**: 2026-06-12  
-> **基线 Commit**: ac9e898  
+> **当前任务编号**: T031（交付路线复核 / 路线图刷新）
+> **本次审计基线**: T026（2026-06-12，基线 `ac9e898`）
+> **审计日期**: 2026-06-13
+> **当前代码基线 Commit**: a0aca68 (`feat(auth): protect management APIs and frontend routes`)
 > **Alembic**: fed59b3d6108 (head)
+> **后端测试**: 744 passed
+> **前端 type-check / build**: passed
+> **前端测试**: 49 passed
+> **真实浏览器认证验收**: 已通过
+
+> ⚠️ 编号说明：T031 在本文档中指 **当前任务（交付路线复核）**。在第 0.1 节表格中出现的"旧 T031"特指旧路线图中的"生产 CORS"任务，两者不要混淆。后文第 7 节起出现的 T032~T051 是新路线编号。
 
 ---
 
-## 一、Git 与未追踪文件审计
+## 0. 历史背景
 
-### 1.1 未追踪文件清单
+T026（2026-06-12，基线 `ac9e898`）识别了 13 项缺口并分为 P0/P1/P2。
+本次 T031（交付路线复核）基于代码、测试、配置、文档的真实状态重新审计，不再沿用旧路线图数量。
 
-| 文件/目录 | 大小 | 用途 | 决策 |
-|-----------|------|------|------|
-| `backend/scripts/` | 3 个脚本 | T024/T023 验收临时数据脚本 | **删除**（临时脚本，非正式工具） |
-| `backend/uv.lock` | ~2KB | uv 包管理器锁文件 | **加入 .gitignore**（使用 pip 管理依赖） |
+### 0.1 T026 → 旧路线 T030（旧路线任务结果复核）
 
-### 1.2 脚本分析
+> 本表中所有 T0xx 编号均为 **旧路线**（T026 提出），与第 7 节新路线（T032 起）相互独立。
 
-**cleanup_T0241_test_data.py** - T024.1 Reports 验收后清理脚本
-- 用途：清理 T0241_ACCEPTANCE_* 前缀的测试数据
-- 决策：验收任务完成后应删除
+| 旧 ID | 名称 | 状态 | 备注 |
+|-------|------|------|------|
+| T027 | 前端订阅管理页面 | ✅ 已完成 | `SubscriptionsView.vue` + `SubscriptionFormDrawer.vue` + `subscriptions` store，浏览器验收通过 |
+| T028 | 前端手动扫描触发 | ✅ 已完成 | 订阅卡片内 Scan 按钮 + 轮询 + 结果展示 |
+| T029 | 前端数据源管理 | ✅ 已完成 | `SourcesView.vue` + `SourceFormDrawer.vue` + `sources` store |
+| T030 | API 鉴权 | ✅ 已完成 | 单管理员 + HttpOnly Cookie + JWT，受保护路由全量覆盖 |
+| 旧路线 T031 | 生产 CORS | ✅ 已完成 | `FRONTEND_ORIGIN` 已支持逗号分隔多 origin |
+| T032 | 生产构建文档 | ⚠️ 部分完成 | README 有本地启动；尚无生产构建 / 部署指南 |
+| T033 | 部署方案文档 | ❌ 仍缺失 | 无 DEPLOY/OPERATIONS/RUNBOOK 文档 |
+| T034 | 数据库备份恢复 | ❌ 仍缺失 | 无备份脚本与恢复流程 |
+| T035 | 前端通知历史 | ❌ 仍缺失 | 后端 `/api/notifications` 已存在；前端无对应页面 |
+| T036 | 日志排查指南 | ❌ 仍缺失 | 无运维排错文档 |
+| T037 | 搜索策略前端 | ❌ 仍缺失 | 后端 `/api/search-strategies` 已存在；前端无独立页面 |
+| T038 | 数据源健康监控 | ✅ 基本完成 | SourcesView 已展示 `health_status` / `last_success_at` / `last_failure_at` |
+| T039 | 清理临时脚本 | ✅ 已完成 | `backend/scripts/` 仅保留正式 `hash_password.py`；临时验收脚本已删除 |
+| T040 | 更新 .gitignore | ✅ 已完成 | `.env*`、数据库、日志、`.venv` 等均已忽略 |
 
-**create_T0241_test_data.py** - T024.1 Reports 验收数据创建脚本
-- 用途：创建 2 个订阅 + 7 个报告的测试数据
-- 决策：验收任务完成后应删除
+### 0.2 旧任务合并 / 失效决策
 
-**t0231_setup_and_trigger.py** - T023.1 验收脚本
-- 用途：创建测试订阅、数据源、热点事件，并触发日报生成
-- 决策：验收任务完成后应删除
-
-### 1.3 uv.lock 来源分析
-
-`backend/uv.lock` 表明有人使用 uv 包管理器执行了 `uv lock`，但项目使用 pip 管理依赖（`pyproject.toml` + `.env`）。`uv.lock` 是 uv 的锁文件，不应混入 pip 管理项目。
-
-**决策**：将 `uv.lock` 加入 `.gitignore`，不提交。
-
-### 1.4 .gitignore 当前规则
-
-已正确包含：
-- `.env`, `.env.*`（排除真实密钥）
-- `*.db`, `*.sqlite*`（数据库文件）
-- `node_modules/`, `.venv/`
-- `.claude/settings.local.json`
-
-**建议补充**：`backend/uv.lock`
+- T037 与前端订阅详情是同一信息，可与 T045（订阅策略查看）合并
+- T036 与 T044（运维排错指南）合并
+- T033 与 T042（部署指南）合并
+- T034 与 T043（备份恢复）合并
+- T032 已通过 README 部分覆盖，建议合并到 T042
+- 旧路线图 13 项中真正仍需独立执行的 ≈ 8 项，本次按真实缺口重排
 
 ---
 
-## 二、前端页面审计
+## 1. 旧任务逐项复核（按章节）
 
-### 2.1 路由与导航菜单
+| 章节 | 旧任务 | 当前真实状态 | 决策 |
+|------|--------|---------------|------|
+| 二 | 占位 Subscriptions/Sources 页面 | **不再占位**，`SubscriptionsView.vue` / `SourcesView.vue` 真实可用 | 删除对应行 |
+| 二 | 缺失 API 模块（Subscriptions/Notifications/Scan/Search） | 全部已补齐；通知 API 客户端仅在 `settings.ts` 内联使用 | 通知历史 API 客户端需独立 `notifications.ts` |
+| 四 | Subscriptions 前端缺失 | 已实现 | 删除 |
+| 四 | Sources 前端缺失 | 已实现 | 删除 |
+| 四 | 手动扫描前端入口 | 已实现 | 删除 |
+| 五 | 生产构建/部署/备份/排错文档 | 仍缺失 | 转 T042 / T043 / T044 |
+| 六 | 无 API 鉴权 / Settings 无访问控制 | **已解决**（T030 修复） | 删除 |
+| 六 | 前端生产 CORS | `FRONTEND_ORIGIN` 已支持多 origin | 标记完成 |
 
-| 路由 | 组件 | 状态 | 备注 |
-|------|------|------|------|
-| `/` | DashboardView.vue | ✅ 完整可用 | 有真实热点数据接入，浏览器验收完成 |
-| `/subscriptions` | PlaceholderView.vue | ⚠️ 占位页面 | **无真实实现** |
-| `/hotspots` | HotspotsView.vue | ✅ 完整可用 | 完整 CRUD + 筛选 + 排序 + 详情抽屉 |
-| `/reports` | ReportsView.vue | ✅ 完整可用 | 完整列表 + 筛选 + 详情抽屉，浏览器验收完成 |
-| `/sources` | PlaceholderView.vue | ⚠️ 占位页面 | **无真实实现** |
-| `/settings` | SettingsView.vue | ✅ 完整可用 | 飞书 + 邮件配置，浏览器验收完成 |
+---
 
-### 2.2 API Client 盘点
+## 2. 真实使用路径审计
 
-| API 模块 | 文件 | 状态 |
-|----------|------|------|
-| Hotspots | `frontend/src/api/hotspots.ts` | ✅ 完整，AbortController 支持 |
-| Reports | `frontend/src/api/reports.ts` | ✅ 完整，AbortController 支持 |
-| Settings | `frontend/src/api/settings.ts` | ✅ 完整 |
-| Health | `frontend/src/api/health.ts` | ✅ 完整 |
-| **Subscriptions** | - | ❌ **缺失** |
-| **Notifications** | - | ❌ **缺失** |
-| **Search Strategies** | - | ❌ **缺失** |
-| **Scan Runs** | - | ❌ **缺失** |
+### 2.1 首次安装
 
-### 2.3 Pinia Stores 盘点
-
-| Store | 文件 | 状态 |
-|-------|------|------|
-| Health | `frontend/src/stores/health.ts` | ✅ 完整 |
-| Hotspots | `frontend/src/stores/hotspots.ts` | ✅ 完整 |
-| Reports | `frontend/src/stores/reports.ts` | ✅ 完整 |
-| Settings | `frontend/src/stores/settings.ts` | ✅ 完整 |
-| **Subscriptions** | - | ❌ **缺失** |
-
-### 2.4 前端组件盘点
-
-| 组件 | 文件 | 状态 |
+| 步骤 | 状态 | 备注 |
 |------|------|------|
-| HotspotCard | `components/HotspotCard.vue` | ✅ 完整 |
-| HotspotDetailDrawer | `components/HotspotDetailDrawer.vue` | ✅ 完整 |
-| ReportCard | `components/ReportCard.vue` | ✅ 完整 |
-| ReportDetailDrawer | `components/ReportDetailDrawer.vue` | ✅ 完整 |
-| ScoreBars | `components/ScoreBars.vue` | ✅ 完整 |
+| Python 3.12 / Node ≥ 20 要求 | ✅ | README 标明 |
+| 后端依赖安装 (`pip install -e ".[dev]"`) | ✅ | pyproject.toml |
+| 前端依赖安装 (`npm install`) | ✅ | package.json |
+| 环境变量配置 | ✅ | `backend/.env.example` 完整 |
+| 密码哈希生成 (`python -m app.scripts.hash_password`) | ✅ | T030 已就绪 |
+| 数据库初始化 | ⚠️ | 需 `alembic upgrade head`；README 仅提一句"如需 Migration" |
+| Alembic 升级 | ⚠️ | README 命令在"数据库常用命令"小节，未在快速启动路径 |
+| 首次管理员登录 | ✅ | `LoginView` + `/api/auth/login` + 路由 guard |
+| 默认数据源初始化 | ❌ | 当前需用户手动在 Sources 页面新建 |
 
----
+### 2.2 日常使用
 
-## 三、后端能力盘点
-
-### 3.1 API 端点矩阵
-
-| 路由文件 | 端点数量 | 有前端消费 | 无前端消费 | 备注 |
-|----------|----------|------------|------------|------|
-| `health.py` | 2 | ✅ | - | 健康检查 + 就绪检查 |
-| `hotspots.py` | 5 | ✅ | - | 列表 + 详情 + 订阅热点 |
-| `reports.py` | 6 | ✅ | - | CRUD + 触发生成 |
-| `settings.py` | 4 | ✅ | - | 通知配置读写 |
-| `subscriptions.py` | 7 | ❌ | ✅ | **无前端** |
-| `scan.py` | 3 | ❌ | ✅ | **无前端** |
-| `notifications.py` | 2 | ❌ | ✅ | **无前端** |
-| `scheduler.py` | 3 | ❌ | ✅ | 内部调度器管理 |
-| `search_strategies.py` | 7 | ❌ | ✅ | **无前端** |
-
-### 3.2 服务层盘点
-
-| 服务 | 文件 | 状态 | 备注 |
-|------|------|------|------|
-| SubscriptionService | `services/subscription.py` | ✅ | 订阅 CRUD |
-| ScanOrchestrator | `services/scan_orchestrator.py` | ✅ | 扫描编排 |
-| ScanExecutor | `services/scan_executor.py` | ✅ | 实际抓取执行 |
-| HotspotScorer | `services/hotspot_scorer.py` | ✅ | 五维评分 |
-| EventMerger | `services/event_merger.py` | ✅ | 事件合并 |
-| HotspotQuery | `services/hotspot_query.py` | ✅ | 热点查询 |
-| ReportService | `services/report_service.py` | ✅ | 报告生成 |
-| NotificationService | `services/notification_service.py` | ✅ | 通知发送 |
-| FeishuNotifier | `services/feishu_notifier.py` | ✅ | 飞书通知 |
-| EmailNotifier | `services/email_notifier.py` | ✅ | 邮件通知 |
-| SchedulerService | `services/scheduler_service.py` | ✅ | 定时调度 |
-| NotificationConfigProvider | `services/notification_config_provider.py` | ✅ | 通知配置运行时注入 |
-
-### 3.3 数据源适配器
-
-| 适配器 | 文件 | 状态 |
-|--------|------|------|
-| TwitterAPI.io | `sources/twitter_api_io.py` | ✅ 完整 |
-| Hacker News | `sources/hacker_news.py` | ✅ 完整 |
-| RSS/Atom | `sources/rss.py` | ✅ 完整 |
-| Base Adapter | `sources/base.py` | ✅ 完整 |
-| Registry | `sources/registry.py` | ✅ 完整 |
-
-### 3.4 数据库模型（15 个）
-
-| 模型 | 状态 | 备注 |
+| 流程 | 状态 | 备注 |
 |------|------|------|
-| Subscription | ✅ | 核心模型 |
-| DataSource | ✅ | 数据源配置 |
-| RawContent | ✅ | 原始内容 |
-| HotspotEvent | ✅ | 热点事件 |
-| HotspotSource | ✅ | 热点-来源关联 |
-| SubscriptionMatch | ✅ | 订阅-热点匹配 |
-| ScanRun | ✅ | 扫描运行记录 |
-| SearchStrategy | ✅ | 搜索策略 |
-| SourceCursor | ✅ | 数据源游标 |
-| NotificationRule | ✅ | 通知规则 |
-| Report | ✅ | 报告 |
-| SystemSetting | ✅ | 系统设置（密钥存储） |
-| ApiUsageLog | ✅ | API 使用日志 |
-| API 使用日志 | ✅ | - |
+| 登录 | ✅ | 单管理员 + 12h 会话 |
+| 配置通知 | ✅ | `SettingsView` 飞书 + 邮件 + 脱敏 |
+| 配置数据源 | ✅ | `SourcesView` CRUD |
+| 创建订阅 | ✅ | `SubscriptionsView` 完整表单 + AI 策略自动生成 |
+| 手动扫描 | ✅ | 订阅卡片按钮 + 轮询 + 结果展示 |
+| 查看热点 | ✅ | `HotspotsView` 列表 + 详情 + 筛选 |
+| 查看报告 | ✅ | `ReportsView` 列表 + 详情 + Markdown |
+| 定时任务 | ✅ | APScheduler + 启动恢复 |
+| 飞书/邮件通知 | ✅ | 后端 + 通知服务；前端无投递历史 |
+| 服务重启任务恢复 | ✅ | `startup_recovery` 已实现 |
+
+### 2.3 故障恢复
+
+| 流程 | 状态 | 备注 |
+|------|------|------|
+| 数据库备份 | ❌ | 无备份脚本 / 文档 |
+| 数据库恢复 | ❌ | 无恢复步骤 |
+| Scheduler 数据恢复 | ✅ | `data/scheduler.db` 持久化 |
+| 通知失败排查 | ⚠️ | 错误已落库 `NotificationDelivery`，但前端无查看入口 |
+| 抓取失败排查 | ⚠️ | `ScanRun` 含 `error_message`，但前端无集中查看 |
+| 密钥轮换 | ⚠️ | JWT Secret 改后旧 Cookie 即失效；未提供文档化流程 |
+| 管理员密码更换 | ⚠️ | 需重新跑 `hash_password` + 替换 `.env`；无 UI |
+| 服务日志查看 | ⚠️ | `logs/uvicorn.log` 存在但无文档指引 |
+| 数据库迁移回滚 | ⚠️ | Alembic `downgrade base` 可用；无回滚步骤文档 |
+
+### 2.4 生产部署
+
+| 项 | 状态 | 备注 |
+|------|------|------|
+| CORS | ✅ | `FRONTEND_ORIGIN` 多 origin |
+| HTTPS | ⚠️ | 反向代理层负责；无文档指引 |
+| Cookie Secure | ✅ | 生产环境 `cookie_settings` 自动 True |
+| 反向代理 | ❌ | 无 Nginx/Caddy 示例 |
+| 前端静态部署 | ⚠️ | `npm run build` 产物需手动托管；无文档 |
+| 后端进程管理 | ❌ | 无 systemd / supervisor / Windows Service 脚本 |
+| 环境变量 | ✅ | `.env.example` 完整 |
+| 日志 | ⚠️ | `setup_logging` 写入 stdout；文件日志未做 rotate |
+| 备份 | ❌ | 同 2.3 |
+| 健康检查 | ✅ | `/api/health` 公开 |
+| 数据持久化目录 | ⚠️ | `backend/data/` 默认；环境变量可调但文档未强调 |
+| Scheduler 单实例 | ⚠️ | 文档要求"禁止 `--workers > 1`"；代码层未强制 |
+| 数据库并发限制 | ✅ | SQLite WAL + busy_timeout 5s |
+| 监控与告警 | ❌ | 无指标端点 / 告警通道 |
 
 ---
 
-## 四、核心业务链路验证
+## 3. 安全复核
 
-### 4.1 完整链路状态
+| 项 | 状态 | 说明 |
+|------|------|------|
+| 生产环境拒绝弱 JWT Secret | ✅ | `validate_auth_configuration` 在 APP_ENV=production 校验长度 ≥ 32 + 拒绝弱默认 |
+| 生产 Cookie 自动 Secure | ✅ | `_is_production` 切换 |
+| CORS 只允许明确 Origin | ✅ | `FRONTEND_ORIGIN` 列表，缺省 `http://localhost:3000` |
+| Settings 已保护 | ✅ | `dependencies=[Depends(require_admin)]` |
+| 数据源/扫描接口已保护 | ✅ | 同上，10 个管理 router 全量覆盖 |
+| 日志脱敏 | ✅ | `SensitiveDataFilter` 过滤 `api_key / token / password / secret / webhook` |
+| `.env`/数据库/日志被 Git 忽略 | ✅ | `.gitignore` 完整 |
+| 速率限制 | ❌ | HTTP 层未做限流；OpenRouter / 数据源内部有重试 |
+| 登录暴力破解保护 | ❌ | `/api/auth/login` 无失败锁定 / 限流 |
+| CSRF Token | ⚠️ | SameSite=Lax + JSON-only 端点：现实风险低，但非零 |
+| SQLite 适用性 | ✅ | MVP 单管理员、单服务、并发低，SQLite + WAL 够用 |
+| Scheduler 多实例重复执行 | ❌ | 未在代码层强制单实例；多个 `uvicorn` 进程会重复触发 |
+
+### 3.1 优先级分组
+
+- **首批内部测试必须解决**：单实例强制、登录限流、生产部署文档
+- **公开测试必须解决**：备份恢复、HTTPS 指引、密钥轮换文档
+- **用户增长后再解决**：CSRF Token、PostgreSQL 迁移、监控告警
+
+---
+
+## 4. 前端交付完整度
+
+| 页面 | 状态 | 备注 |
+|------|------|------|
+| Login | ✅ | `LoginView.vue`，移动端响应式 |
+| Dashboard | ⚠️ | 热点统计、连接状态真实；"活跃订阅 / 下一次扫描 / 最近通知" 仍是占位 |
+| Subscriptions | ✅ | 完整 CRUD + 手动扫描 + 启停 + 筛选 + 移动端 |
+| Hotspots | ✅ | 列表 + 详情 + 筛选 + 排序 + 移动端 |
+| Reports | ✅ | 列表 + 详情 + Markdown + 筛选 + 移动端 |
+| Sources | ✅ | CRUD + 启停 + 健康状态摘要 + 移动端 |
+| Settings | ✅ | 飞书 + 邮件 + 脱敏 + 移动端 |
+| Notifications（投递历史） | ❌ | 后端 `/api/notifications` 存在，前端无页面 |
+| Scan Runs（历史/状态） | ⚠️ | `scan.ts` 提供 `getScanRunStatus` / `getScanRunHistory`，但 Dashboard / 订阅卡片只展示最新一次 |
+| Scheduler Status | ❌ | 前端无 `/api/scheduler/status` 消费入口 |
+| Search Strategy 查看 | ❌ | 前端无独立页面，仅在订阅流程自动生成 |
+
+其他前端细节：
+- 路由 guard 已就位
+- 401 事件总线 + 路由跳转统一处理
+- 移动端导航 Drawer + 响应式样式完整
+- `PlaceholderView.vue` 已不再被引用但仍存在（P2 清理）
+
+---
+
+## 5. 后端交付完整度
+
+| 项 | 状态 | 备注 |
+|------|------|------|
+| API 路由完整性 | ✅ | 11 个 router（auth/health/hotspots/reports/settings/subscriptions/scan/scheduler/search_strategies/notifications/data_sources） |
+| OpenAPI 文档策略 | ⚠️ | 默认开启 `/docs` `/openapi.json`；生产环境需手动关 |
+| Scheduler 生命周期 | ✅ | lifespan 内启动/恢复/关闭；任务持久化到 `data/scheduler.db` |
+| 异步任务异常处理 | ✅ | `execute_subscription_scan` / `execute_async_scan` 内 try/except 记录 |
+| 数据库事务 | ✅ | Repository + Session + rollback |
+| 幂等 | ✅ | 启/停、定时任务 `replace_existing` |
+| 并发锁 | ⚠️ | 同一订阅手动扫描有内存锁 `_async_scan_locks`；多 worker 下不共享 |
+| 通知投递记录 | ✅ | `NotificationDelivery` 表已落库 |
+| 扫描运行记录 | ✅ | `ScanRun` 表已落库，含 `error_message` |
+| 数据源禁用逻辑 | ✅ | 扫描时仅选择 `enabled=True` 的 `DataSource` |
+| 报告内容契约 | ✅ | `Report.content` JSON + 运行时生成 Markdown |
+| 管理员认证 | ✅ | 单管理员 + bcrypt + JWT + HttpOnly Cookie |
+| 健康检查 | ✅ | `/api/health` 公开，无敏感信息 |
+
+---
+
+## 6. 真实缺口汇总
+
+| 类别 | 缺口 | 是否阻断首批内部测试 |
+|------|------|------------------------|
+| 安全 | 登录端点无暴力破解保护 | 是（公网暴露后即可爆破） |
+| 部署 | 无生产构建 / 部署 / 反向代理文档 | 是（不知如何正确起服） |
+| 部署 | 进程管理 / 开机自启脚本缺失 | 是 |
+| 运维 | 数据库备份与恢复脚本 / 文档 | 是（数据丢失即无法恢复） |
+| 运维 | 故障排错指南（扫描 / 抓取 / 通知） | 否（按错误信息可处理） |
+| 运维 | 日志轮转 / 长期保留 | 否（短期不受影响） |
+| 数据 | 默认数据源初始化 | 否（用户可手动添加） |
+| 前端 | 通知投递历史页面 | 否（Settings + 报告覆盖） |
+| 前端 | 扫描运行历史页面 | 否（订阅卡片内已有最新一次） |
+| 前端 | Dashboard 占位项（活跃订阅 / 下一次扫描 / 最近通知） | 否（可点击进入对应页面） |
+| 前端 | Scheduler 状态入口 | 否（内部状态，不影响使用） |
+| 前端 | 搜索策略查看页面 | 否（订阅详情中已含） |
+| 文档 | 密钥轮换 / 密码更换流程 | 否（流程简单，但需补说明） |
+| 文档 | Alembic 回滚 / 数据库迁移步骤 | 否（标准 alembic 命令） |
+| 文档 | 数据持久化目录约定 | 否（默认值可用） |
+| 运维 | 单实例强制 / 多 worker 防护 | 是（多 worker 会导致重复抓取与重复发通知） |
+| 安全 | CSRF Token | 否（SameSite=Lax + JSON-only；零号风险低） |
+| 安全 | OpenAPI 文档生产环境关闭 | 否（公网暴露内部结构） |
+| 运维 | 监控 / 告警 | 否（首批测试范围外） |
+| 清理 | `frontend/src/views/PlaceholderView.vue` 未删除 | 否 |
+
+---
+
+## 7. 重新划分的新路线（编号 T032~T051，与旧路线互不相关）
+
+### 7.1 P0 — 首批内部测试前必须解决（不解决不可邀请用户）
+
+| 编号 | 名称 | 目标 | 改库 | 浏览器验收 | 工作量 | 前置 | 完成标准 |
+|------|------|------|------|-------------|--------|------|----------|
+| **T032** | 单实例调度器保护 | 阻止多 worker 启动 scheduler；启动检测并拒绝 | 否 | 否 | 小 | 无 | 启动时检测到多 worker / 重复 lifespan 时打印 ERROR 并拒绝启动；或文档 + 服务脚本固定 `workers=1` |
+| **T033** | 生产部署与运行指南 | 让运维能正确起服：构建、前端托管、反向代理、HTTPS、Cookie、Scheduler 单实例 | 否 | 否 | 中 | 无 | 新增 `docs/operations/deployment.md`，含本地起服、生产 systemd/NSSM 示例、Nginx 反代示例、HTTPS + Cookie + CORS 联调说明 |
+| **T034** | 登录端点速率限制 | 防止公网爆破管理员密码 | 否 | 否 | 小 | 无 | `/api/auth/login` 增加内存/IP 限流：≥ N 次失败后 429 + 退避；`auth.test` 覆盖 |
+| **T035** | 数据库备份与恢复脚本 | 数据丢失后可恢复 | 否 | 否 | 小 | T033 | 新增 `backend/scripts/backup.sh` / `restore.sh` + `docs/operations/backup-restore.md`；含 SQLite WAL 安全 checkpoint 步骤 |
+| **T036** | Alembic 升级与 README 一致性 | 让新用户按 README 即可启动到最新 schema | 否 | 否 | 小 | 无 | README "快速启动" 段加入 `alembic upgrade head`；并在 `docs/operations/deployment.md` 中重申 |
+
+**P0 任务数：5**（均无需数据库结构变更）
+
+### 7.2 P1 — 正式上线前必须解决
+
+| 编号 | 名称 | 目标 | 改库 | 浏览器验收 | 工作量 | 前置 | 完成标准 |
+|------|------|------|------|-------------|--------|------|----------|
+| **T037** | 故障排错指南 | 文档化常见错误（日志位置、抓取失败、通知失败、Scheduler 未触发） | 否 | 否 | 小 | T033 | `docs/operations/troubleshooting.md` 列出场景、原因、查看位置、修复命令 |
+| **T038** | 管理员密码 / 密钥轮换流程 | 让运维能安全轮换 JWT Secret 与 ADMIN_PASSWORD_HASH | 否 | 否 | 小 | 无 | `docs/operations/credential-rotation.md` 描述标准流程：停服 → 重新生成 → 重启 → 旧 Cookie 失效说明 |
+| **T039** | 通知投递历史前端 | 让管理员看到通知是否成功、失败原因、重发入口（可选） | 否 | 是 | 中 | 无 | `NotificationsView.vue` 列表 + 详情 + 状态筛选；新前端 `api/notifications.ts` 客户端 |
+| **T040** | 扫描运行历史前端 | 订阅页能看最近 N 次扫描状态 / 错误信息 | 否 | 是 | 小 | 无 | 在订阅详情 Drawer 中增加"最近扫描"折叠区，复用 `getScanRunHistory` |
+| **T041** | 密钥日志脱敏二次复核 | 确认所有日志路径无任何密钥泄露 | 否 | 否 | 小 | 无 | 写一个日志扫描用例 + 文档说明哪些字段被脱敏；CI 可选 |
+| **T042** | 生产环境 OpenAPI 关闭 | 避免 `/docs`、`/openapi.json` 在公网暴露内部结构 | 否 | 否 | 小 | 无 | `APP_ENV=production` 时 `FastAPI(openapi_url=None, docs_url=None, redoc_url=None)` |
+
+**P1 任务数：6**
+
+### 7.3 P2 — 上线后迭代
+
+| 编号 | 名称 | 目标 | 改库 | 浏览器验收 | 工作量 | 前置 | 完成标准 |
+|------|------|------|------|-------------|--------|------|----------|
+| **T043** | Dashboard 占位项真实化 | 活跃订阅数、下一次扫描时间、最近通知真实接入 | 否 | 是 | 中 | 无 | Dashboard 数据来自 `subscriptions`、`scheduler/status`、`notifications` 三个端点 |
+| **T044** | Scheduler 状态前端入口 | 运维可看到当前任务列表与下次执行时间 | 否 | 是 | 小 | 无 | 新增 `/scheduler-status` 入口或在 Sources/Subscriptions 内显示 |
+| **T045** | 搜索策略查看 / 编辑页 | 可视化当前策略及其历史版本 | 否 | 是 | 中 | 无 | 新增 `SearchStrategiesView.vue` 与 `api/search-strategies.ts`；订阅详情内可跳转 |
+| **T046** | 默认数据源初始化 | 首次启动自动创建 1~2 个示例 RSS 数据源 | 否 | 否 | 小 | 无 | Alembic 数据迁移或 lifespan 内 `INSERT`（去重） |
+| **T047** | 日志轮转 | 长期运行不撑爆磁盘 | 否 | 否 | 小 | 无 | 改用 `logging.handlers.RotatingFileHandler` 或建议外部 rsyslog |
+| **T048** | CSRF Token（可选） | 进一步降低被 CSRF 攻击概率 | 否 | 否 | 中 | T042 | 登录态下 POST/PUT/DELETE 校验 `X-CSRF-Token`；前端从 `/api/auth/me` 响应头获取 |
+| **T049** | 监控与告警 | 异常 / 失败扫描可外部通知 | 否 | 否 | 大 | T039 | 健康检查 / 失败扫描触发 webhook（可复用 Feishu 配置） |
+| **T050** | PostgreSQL 切换工具链 | 当 SQLite 容量不足时平滑切换 | 是（迁移脚本可选） | 否 | 中 | 无 | 文档 + Alembic 兼容性 + 切换步骤 |
+| **T051** | 删除未引用 `PlaceholderView.vue` | 清理无引用的占位文件 | 否 | 否 | 小 | 无 | 移除 `frontend/src/views/PlaceholderView.vue` 与构建引用（如有） |
+
+**P2 任务数：9**
+
+### 7.4 总览
+
+| 分类 | 数量 |
+|------|------|
+| P0 阻断 | 5 |
+| P1 上线前 | 6 |
+| P2 可迭代 | 9 |
+| **合计** | **20** |
+
+> 备注：P2 中部分任务工作量 ≥ 中；T049（监控告警）和 T050（PostgreSQL 切换）属于用户规模触发的可选任务，可视实际增长再排期。
+
+---
+
+## 8. 离"首批用户测试"还差多少任务
+
+- P0 共 **5** 个任务需要先完成。
+- 全部完成后即可在受控环境（公司内网 / VPN / 信任小圈子）邀请 1~3 名用户验证。
+
+## 9. 离"生产可用"还差多少任务
+
+- P0 + P1 共 **11** 个任务全部完成。
+- 解决后再视用户增长排 P2。
+
+---
+
+## 10. 下一推荐任务
+
+**T032 — 单实例调度器保护**。
+
+理由：
+1. 当前 lifespan 在每个 worker 进程都会启动 scheduler；多 worker 部署会重复抓取、重复发通知、可能造成用户投诉
+2. 工作量小、改动小、风险低
+3. 是 T033（生产部署文档）落地的前提（文档必须明确 `--workers 1`）
+4. 不需要数据库 schema 变更
+5. 不需要浏览器验收，验证靠 `pytest` 启动检测单元测试 + 启动日志
+
+---
+
+## 11. 最终状态报告
 
 ```
-创建订阅 → AI 主题理解 → 搜索策略生成 → 定时扫描 → 数据抓取
-    ↓
-原始内容(RawContent) → 去重 → 事件合并 → 五维评分
-    ↓
-热点事件(HotspotEvent) → 匹配订阅 → 热点展示
-    ↓
-报告生成(Report) → 通知发送(飞书/邮件) → 定时调度
-```
-
-| 链路段 | 入口 | 出口 | DB 记录 | 测试覆盖 | 浏览器验收 |
-|--------|------|------|---------|----------|------------|
-| 创建订阅 | API `/api/subscriptions` | Subscription | ✅ | ✅ 679 tests | ❌ 前端缺失 |
-| AI 主题理解 | 自动触发 | SearchStrategy | ✅ | ✅ | - |
-| 搜索策略生成 | API + AI | SearchStrategy | ✅ | ✅ | - |
-| 定时扫描 | APScheduler | ScanRun | ✅ | ✅ | - |
-| 数据抓取 | ScanOrchestrator | RawContent | ✅ | ✅ | - |
-| 事件合并 | EventMerger | HotspotEvent | ✅ | ✅ | - |
-| 五维评分 | HotspotScorer | priority_score | ✅ | ✅ | - |
-| 热点展示 | API `/api/hotspots` | HotspotList | ✅ | ✅ | ✅ |
-| 报告生成 | API + 定时 | Report | ✅ | ✅ | ✅ |
-| 飞书通知 | FeishuNotifier | NotificationDelivery | ✅ | ✅ | - |
-| 邮件通知 | EmailNotifier | NotificationDelivery | ✅ | ✅ | - |
-| 日报调度 | APScheduler | Report + Notification | ✅ | ✅ | ✅ |
-
-### 4.2 链路完整性结论
-
-**完整闭环**：热点发现 → 评分 → 展示 → 报告 → 通知，代码层面全部实现。
-
-**缺失环节**：
-- Subscriptions 前端页面（创建/管理订阅）
-- Sources 前端页面（数据源配置）
-- Notifications 历史前端查看
-- 手动触发扫描前端入口
-
----
-
-## 五、交付能力检查
-
-### 5.1 文档完整性
-
-| 文档 | 状态 | 备注 |
-|------|------|------|
-| `.env.example` | ✅ | 包含所有必需配置项 |
-| `README.md` | ✅ | 本地启动说明 |
-| `CLAUDE.md` | ✅ | 项目说明 |
-| `docs/mvp-decision-lock.md` | ✅ | 决策锁定 |
-| `docs/mvp-product-requirements.md` | ✅ | PRD |
-| **生产构建说明** | ❌ | 缺失 |
-| **部署方案文档** | ❌ | 缺失 |
-| **数据库备份恢复** | ❌ | 缺失 |
-| **日志排查指南** | ❌ | 缺失 |
-
-### 5.2 配置完整性
-
-| 配置项 | 状态 | 备注 |
-|--------|------|------|
-| 数据库 URL | ✅ | SQLite + WAL |
-| Alembic Migration | ✅ | 27 个 migration |
-| CORS | ✅ | FRONTEND_ORIGIN 可配置 |
-| OpenRouter | ✅ | 模型角色配置 |
-| 数据源 API Keys | ✅ | 环境变量 |
-| 飞书 Webhook | ✅ | 环境变量 + 数据库 |
-| 邮件 SMTP | ✅ | 环境变量 + 数据库 |
-| Scheduler | ✅ | APScheduler 3.11.x |
-
----
-
-## 六、安全与稳定性审计
-
-### 6.1 安全问题分级
-
-| 级别 | 问题 | 描述 | 影响 |
-|------|------|------|------|
-| **P0** | 无 API 鉴权 | 所有端点无需认证即可访问 | 任何人可管理订阅、修改设置 |
-| **P0** | Settings 无访问控制 | 可任意修改飞书/邮件密钥 | 密钥泄露风险 |
-| **P1** | 前端生产 CORS | 仅允许 localhost:3000 | 需配置真实前端域名 |
-| **P2** | 日志可能泄露密钥 | 需检查日志脱敏 | 密钥可能出现在错误日志 |
-| **P2** | 数据库无备份策略 | SQLite 文件需手动备份 | 数据丢失风险 |
-
-### 6.2 稳定性问题
-
-| 级别 | 问题 | 描述 |
-|------|------|------|
-| **P1** | 单实例限制未强制 | 多个 worker 会导致调度器重复执行 |
-| **P1** | 抓取无全局速率限制 | 多订阅并发扫描可能触发数据源限流 |
-| **P2** | 通知失败无死信队列 | 失败通知仅重试 N 次后丢弃 |
-| **P2** | 数据库无 WAL 备份 | SQLite WAL 模式需定期 checkpoint |
-
-### 6.3 API Key 安全
-
-| 项目 | 状态 | 备注 |
-|------|------|------|
-| 环境变量存储 | ✅ | `.env` 不提交 |
-| 数据库加密存储 | ✅ | SystemSetting 加密 |
-| 日志脱敏 | ⚠️ | 需验证 |
-| 前端回显 | ✅ | `***MASKED***` 格式 |
-
----
-
-## 七、剩余任务路线
-
-### 7.1 P0 阻断问题（必须先解决）
-
-| 任务 ID | 任务名称 | 描述 | 建议模型 | 优先级原因 |
-|---------|----------|------|----------|------------|
-| **T027** | **前端订阅管理页面** | 实现 Subscriptions CRUD 完整前端体验 | MiniMax-M2.7 | MVP 核心功能缺失 |
-| **T028** | **前端手动扫描触发** | 在订阅详情页添加手动扫描按钮 | MiniMax-M2.7 | 提升用户体验 |
-| **T029** | **前端数据源管理** | 实现 Sources 页面查看数据源状态 | MiniMax-M2.7 | 运维需求 |
-
-### 7.2 P1 上线前必须解决
-
-| 任务 ID | 任务名称 | 描述 | 建议模型 |
-|---------|----------|------|----------|
-| **T030** | **API 鉴权机制** | 实现基础 API 密钥或 Token 认证 | MiniMax-M2.7 |
-| **T031** | **生产 CORS 配置** | 支持配置化前端域名 | MiniMax-M2.7 |
-| **T032** | **生产构建文档** | 补充前后端生产构建说明 | MiniMax-M2.7 |
-| **T033** | **部署方案文档** | 补充部署步骤和注意事项 | MiniMax-M2.7 |
-| **T034** | **数据库备份恢复** | 补充备份脚本和恢复流程 | MiniMax-M2.7 |
-
-### 7.3 P2 上线后可迭代
-
-| 任务 ID | 任务名称 | 描述 | 建议模型 |
-|---------|----------|------|----------|
-| **T035** | **前端通知历史** | 实现 Notifications 列表查看 | MiniMax-M2.7 |
-| **T036** | **日志排查指南** | 补充常见错误排查文档 | MiniMax-M2.7 |
-| **T037** | **搜索策略前端** | 实现搜索策略查看和管理 | MiniMax-M2.7 |
-| **T038** | **数据源健康监控** | 在 Sources 页面显示数据源状态 | MiniMax-M2.7 |
-
-### 7.4 清理任务
-
-| 任务 ID | 任务名称 | 描述 | 类型 |
-|---------|----------|------|------|
-| **T039** | **清理临时脚本** | 删除 `backend/scripts/` 目录 | 清理 |
-| **T040** | **更新 .gitignore** | 添加 `uv.lock` 忽略规则 | 清理 |
-
----
-
-## 八、任务估算汇总
-
-| 分类 | 数量 | 估算 |
-|------|------|------|
-| P0 阻断 | 3 | 3 个任务 |
-| P1 上线前 | 4 | 4 个任务 |
-| P2 可迭代 | 4 | 4 个任务 |
-| 清理任务 | 2 | 2 个任务 |
-| **总计** | **13** | **13 个任务** |
-
----
-
-## 九、最终状态报告
-
-```
-TASK=T026_DELIVERY_GAP_AUDIT
-IMPLEMENTATION_STATUS=代码层面核心链路完整，前端订阅管理缺失
-BASELINE_COMMIT=ac9e898
-CURRENT_PRODUCT_COMPLETION=后端 95%，前端 60%（占位页面未实现）
-LOCAL_MVP_READINESS=50%（核心链路可跑通，但订阅管理缺失）
-PRODUCTION_READINESS=20%（无鉴权、无生产文档）
-COMPLETED_MODULES=Health, Hotspots, Reports, Settings, Scheduler, DataSources, All Services
-PARTIAL_MODULES=Subscriptions (后端完整，前端缺失), Notifications (后端完整，前端缺失)
-MISSING_MODULES=Subscriptions 前端, Sources 前端, API 鉴权, 生产部署文档
-UNACCEPTED_PAGES=/subscriptions, /sources
-DEAD_OR_UNUSED_CONFIGURATION=backend/scripts/ 临时脚本, backend/uv.lock 锁文件
-P0_GAPS=前端订阅管理页面缺失, 无 API 鉴权机制
-P1_GAPS=生产 CORS 配置, 生产构建/部署文档, 数据库备份恢复
-P2_GAPS=通知历史前端, 日志排查指南, 搜索策略前端, 数据源健康监控
-SECURITY_FINDINGS=无 API 鉴权(P0), Settings 无访问控制(P0), 日志可能泄露密钥(P2)
-DEPLOYMENT_FINDINGS=单实例限制未强制, 缺少生产部署文档
-DOCUMENTATION_FINDINGS=缺少生产构建说明, 缺少部署方案, 缺少数据库备份恢复文档
-SCRIPTS_DIRECTORY_DECISION=删除 backend/scripts/（临时验收脚本）
-UV_LOCK_DECISION=加入 .gitignore（使用 pip 管理依赖，uv.lock 不应提交）
-REMAINING_TASK_COUNT_ESTIMATE=13
-NEXT_TASK=T027
-ROADMAP_CREATED=docs/delivery-gap-audit.md
-FILES_CREATED=docs/delivery-gap-audit.md
-FILES_MODIFIED=
-ALEMBIC_CURRENT=fed59b3d6108
-ALEMBIC_HEADS=fed59b3d6108 (head)
-GIT_DIFF_CHECK=通过（无空白符错误）
-COMMIT_STATUS=待创建提交
-LAST_COMMIT=ac9e898 fix(settings): remove ineffective report scheduling controls
+TASK=T031_DELIVERY_ROADMAP_REVIEW
+BASELINE_COMMIT=a0aca68
+CURRENT_LOCAL_MVP_READINESS=95% （核心链路完整、关键页面已就位、认证已保护；
+                                缺口集中于部署/运维文档、暴力破解防护、单实例强制）
+CURRENT_TEST_SERVER_READINESS=80% （同上；P0 任务解决后可小范围邀请用户）
+CURRENT_PUBLIC_PRODUCTION_READINESS=40% （P0 + P1 共 11 项未做；
+                                          含备份恢复、生产部署文档、登录限流、
+                                          OpenAPI 关闭、密钥轮换流程、排错指南）
+COMPLETED_SINCE_T026=T027 前端订阅管理 / T028 前端手动扫描 / T029 前端数据源管理
+                     T030 API 鉴权 / T031 生产 CORS / T039 清理临时脚本
+                     T040 .gitignore 更新 / T038 数据源健康监控摘要
+OBSOLETE_OLD_TASKS=T032（已并入 T042）/ T033（已并入 T042）
+                    T034（已并入 T043）/ T035（已并入 T039）
+                    T036（已并入 T044）/ T037（已并入 T045）
+P0_REMAINING=5
+P1_REMAINING=6
+P2_REMAINING=9
+P0_TASKS=T032 单实例调度器保护
+         T033 生产部署与运行指南
+         T034 登录端点速率限制
+         T035 数据库备份与恢复脚本
+         T036 Alembic 升级与 README 一致性
+P1_TASKS=T037 故障排错指南
+         T038 管理员密码 / 密钥轮换流程
+         T039 通知投递历史前端
+         T040 扫描运行历史前端
+         T041 密钥日志脱敏二次复核
+         T042 生产环境 OpenAPI 关闭
+P2_TASKS=T043 Dashboard 占位项真实化
+         T044 Scheduler 状态前端入口
+         T045 搜索策略查看 / 编辑页
+         T046 默认数据源初始化
+         T047 日志轮转
+         T048 CSRF Token（可选）
+         T049 监控与告警
+         T050 PostgreSQL 切换工具链
+         T051 删除未引用 PlaceholderView.vue
+FIRST_USER_TEST_REMAINING=5 （P0 全部）
+PRODUCTION_REMAINING=11 （P0 + P1 全部）
+NEXT_TASK=T032
+NEXT_TASK_REASON=多 worker 部署会重复抓取与发通知，且是 T033 文档落地的前提；
+                改动小、风险低、可在 T033 前完成
+ROADMAP_UPDATED=docs/delivery-gap-audit.md
+FILES_MODIFIED=docs/delivery-gap-audit.md
+GIT_DIFF_CHECK=pending
+COMMIT_AUTHORIZATION_REQUIRED=yes
+COMMIT_STATUS=pending_authorization
 PUSH_STATUS=not_executed
-TRACKED_WORKTREE_STATUS=干净
-UNTRACKED_FILES=backend/scripts/, backend/uv.lock
-OVERALL_WORKTREE_STATUS=2 个未追踪文件待处理
-CHECK_RESULT=PASSED（核心链路完整，缺口明确，路线清晰）
+WORKTREE_STATUS=clean
+CHECK_RESULT=pending_verification
 ```
 
 ---
 
-## 十、审计结论
+## 12. 审计结论
 
-### 10.1 当前状态总结
+### 12.1 当前状态总结
 
 **已完成**：
-- ✅ 后端核心服务全部实现（订阅、扫描、评分、合并、通知、报告、调度）
-- ✅ Hotspots 和 Reports 前后端完整，浏览器验收通过
-- ✅ Settings 前后端完整，浏览器验收通过
-- ✅ 679 个后端测试全部通过
-- ✅ Alembic 27 个 migration 全部完成
+- 全部 v0.1 必做范围（21 项）
+- 全部管理 API 与前端路由受单管理员 + HttpOnly Cookie + JWT 保护
+- 744 个后端测试 + 49 个前端测试 + 前端 type-check + 前端 build 全部通过
+- Alembic 1 个初始 migration 已为 head
+- 真实浏览器认证验收已通过
 
-**缺失**：
-- ❌ Subscriptions 前端页面（占位页面，无真实实现）
-- ❌ Sources 前端页面（占位页面，无真实实现）
-- ❌ API 鉴权机制（任何人可访问所有 API）
-- ❌ 生产部署文档
+**真实缺口集中于**：
+- 部署 / 运维 / 安全运行侧（限流、单实例、备份、密钥轮换、OpenAPI 关闭）
+- 用户体验侧（通知历史、扫描历史、Dashboard 占位、Scheduler 状态入口）
 
-### 10.2 下一步行动
+### 12.2 下一步行动
 
-1. **立即清理**：删除 `backend/scripts/`，更新 `.gitignore`
-2. **T027**：实现前端订阅管理页面（最高优先级 P0）
-3. **T030**：实现 API 鉴权机制（P1 上线前必须）
-4. **T032-T034**：补充生产部署文档（P1 上线前必须）
+1. T032 — 拒绝多 worker 启动 scheduler（或文档强制 `--workers 1`）
+2. T033 — 写 `docs/operations/deployment.md`
+3. T034 — `/api/auth/login` 限流
+4. T035 — 备份与恢复脚本
+5. T036 — README 加入 `alembic upgrade head` 步骤
 
-### 10.3 本地 MVP 最低完成标准
+### 12.3 最低"首批内部测试"完成标准
 
-要达到"本地可演示 MVP"：
-1. Subscriptions 前端完整（创建/编辑/启用/禁用订阅）
-2. 手动扫描触发入口
-3. 至少一个数据源正常工作
-4. 热点列表可正常展示
+P0 全部完成 + 1~3 名可信用户通过 HTTPS + 反向代理访问，验证：
+- 登录、配置通知、配置数据源、创建订阅、手动扫描、查看热点、查看报告
+- 服务重启后任务正常恢复
+
+### 12.4 最低"生产可用"完成标准
+
+P0 + P1 全部完成 + 关键运维链路就位：
+- 备份与恢复
+- 故障排错文档
+- 密钥轮换文档
+- 通知与扫描的投递 / 运行历史可在 UI 中查看
+- 生产环境 OpenAPI 关闭
 
 ---
 
-*审计完成时间：2026-06-12*
-*审计人：AI Delivery Audit Agent (T026)*
+*审计完成时间：2026-06-13*
+*审计人：AI Delivery Audit Agent (T031)*
