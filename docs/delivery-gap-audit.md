@@ -1,14 +1,15 @@
 # AI Hot Radar — 交付缺口审计报告
 
-> **当前任务编号**: T031（交付路线复核 / 路线图刷新）
+> **当前任务编号**: T033（生产部署与运行指南）
 > **本次审计基线**: T026（2026-06-12，基线 `ac9e898`）
 > **审计日期**: 2026-06-13
-> **当前代码基线 Commit**: a0aca68 (`feat(auth): protect management APIs and frontend routes`)
+> **当前代码基线 Commit**: 30aafa0 (`fix(scheduler): enforce single-instance execution`)
 > **Alembic**: fed59b3d6108 (head)
-> **后端测试**: 744 passed
+> **后端测试**: 762 passed，1 skipped
 > **前端 type-check / build**: passed
 > **前端测试**: 49 passed
 > **真实浏览器认证验收**: 已通过
+> **T033 状态**: ✅ 已完成（`docs/production-deployment-guide.md`）
 
 > ⚠️ 编号说明：T031 在本文档中指 **当前任务（交付路线复核）**。在第 0.1 节表格中出现的"旧 T031"特指旧路线图中的"生产 CORS"任务，两者不要混淆。后文第 7 节起出现的 T032~T051 是新路线编号。
 
@@ -30,9 +31,9 @@ T026（2026-06-12，基线 `ac9e898`）识别了 13 项缺口并分为 P0/P1/P2�
 | T029 | 前端数据源管理 | ✅ 已完成 | `SourcesView.vue` + `SourceFormDrawer.vue` + `sources` store |
 | T030 | API 鉴权 | ✅ 已完成 | 单管理员 + HttpOnly Cookie + JWT，受保护路由全量覆盖 |
 | 旧路线 T031 | 生产 CORS | ✅ 已完成 | `FRONTEND_ORIGIN` 已支持逗号分隔多 origin |
-| T032 | 生产构建文档 | ⚠️ 部分完成 | README 有本地启动；尚无生产构建 / 部署指南 |
-| T033 | 部署方案文档 | ❌ 仍缺失 | 无 DEPLOY/OPERATIONS/RUNBOOK 文档 |
-| T034 | 数据库备份恢复 | ❌ 仍缺失 | 无备份脚本与恢复流程 |
+| T032 | 生产构建文档 | ✅ 已完成 | README 有本地启动 + 生产部署入口；`docs/production-deployment-guide.md` 含构建 / 部署 / systemd / Nginx / HTTPS |
+| T033 | 部署方案文档 | ✅ 已完成 | `docs/production-deployment-guide.md` 已交付，含 systemd 单元、Nginx + Certbot、HTTPS 强制、Cookie Secure、Scheduler 单实例、21 个排错场景、上线前 9 大类检查清单 |
+| T034 | 数据库备份恢复 | ❌ 仍缺失 | 无备份脚本与恢复流程（T035 任务） |
 | T035 | 前端通知历史 | ❌ 仍缺失 | 后端 `/api/notifications` 已存在；前端无对应页面 |
 | T036 | 日志排查指南 | ❌ 仍缺失 | 无运维排错文档 |
 | T037 | 搜索策略前端 | ❌ 仍缺失 | 后端 `/api/search-strategies` 已存在；前端无独立页面 |
@@ -234,13 +235,14 @@ T026（2026-06-12，基线 `ac9e898`）识别了 13 项缺口并分为 P0/P1/P2�
 
 | 编号 | 名称 | 目标 | 改库 | 浏览器验收 | 工作量 | 前置 | 完成标准 |
 |------|------|------|------|-------------|--------|------|----------|
-| **T032** | 单实例调度器保护 | 阻止多 worker 启动 scheduler；启动检测并拒绝 | 否 | 否 | 小 | 无 | 启动时检测到多 worker / 重复 lifespan 时打印 ERROR 并拒绝启动；或文档 + 服务脚本固定 `workers=1` |
-| **T033** | 生产部署与运行指南 | 让运维能正确起服：构建、前端托管、反向代理、HTTPS、Cookie、Scheduler 单实例 | 否 | 否 | 中 | 无 | 新增 `docs/operations/deployment.md`，含本地起服、生产 systemd/NSSM 示例、Nginx 反代示例、HTTPS + Cookie + CORS 联调说明 |
+| **T032** | 单实例调度器保护 | 阻止多 worker 启动 scheduler；启动检测并拒绝 | 否 | 否 | 小 | 无 | 启动时检测到多 worker / 重复 lifespan 时打印 ERROR 并拒绝启动；或文档 + 服务脚本固定 `workers=1` | ✅ |
+| **T033** | 生产部署与运行指南 | 让运维能正确起服：构建、前端托管、反向代理、HTTPS、Cookie、Scheduler 单实例 | 否 | 否 | 中 | 无 | `docs/production-deployment-guide.md` 已交付，含本地起服、生产 systemd 示例、Nginx 反代示例、HTTPS + Cookie + CORS 联调说明；包含升级回滚流程、21 个排错场景、上线前 9 大类安全检查清单 | ✅ |
 | **T034** | 登录端点速率限制 | 防止公网爆破管理员密码 | 否 | 否 | 小 | 无 | `/api/auth/login` 增加内存/IP 限流：≥ N 次失败后 429 + 退避；`auth.test` 覆盖 |
 | **T035** | 数据库备份与恢复脚本 | 数据丢失后可恢复 | 否 | 否 | 小 | T033 | 新增 `backend/scripts/backup.sh` / `restore.sh` + `docs/operations/backup-restore.md`；含 SQLite WAL 安全 checkpoint 步骤 |
 | **T036** | Alembic 升级与 README 一致性 | 让新用户按 README 即可启动到最新 schema | 否 | 否 | 小 | 无 | README "快速启动" 段加入 `alembic upgrade head`；并在 `docs/operations/deployment.md` 中重申 |
 
-**P0 任务数：5**（均无需数据库结构变更）
+**P0 任务数：5**（T032 + T033 已完成；T034 / T035 / T036 未完成）
+**P0 已完成：2 / 5**
 
 ### 7.2 P1 — 正式上线前必须解决
 
@@ -286,8 +288,10 @@ T026（2026-06-12，基线 `ac9e898`）识别了 13 项缺口并分为 P0/P1/P2�
 
 ## 8. 离"首批用户测试"还差多少任务
 
-- P0 共 **5** 个任务需要先完成。
-- 全部完成后即可在受控环境（公司内网 / VPN / 信任小圈子）邀请 1~3 名用户验证。
+- P0 共 **5** 个任务。
+- 已完成 **2 个**（T032 单实例调度器保护 + T033 生产部署与运行指南）。
+- 剩余 **3 个**（T034 登录限流 / T035 数据库备份恢复 / T036 Alembic 升级与 README 一致性）。
+- P0 全部完成后即可在受控环境（公司内网 / VPN / 信任小圈子）邀请 1~3 名用户验证。
 
 ## 9. 离"生产可用"还差多少任务
 
@@ -298,40 +302,40 @@ T026（2026-06-12，基线 `ac9e898`）识别了 13 项缺口并分为 P0/P1/P2�
 
 ## 10. 下一推荐任务
 
-**T032 — 单实例调度器保护**。
+**T034 — 登录端点速率限制**。
 
 理由：
-1. 当前 lifespan 在每个 worker 进程都会启动 scheduler；多 worker 部署会重复抓取、重复发通知、可能造成用户投诉
-2. 工作量小、改动小、风险低
-3. 是 T033（生产部署文档）落地的前提（文档必须明确 `--workers 1`）
+1. T032（单实例调度器）和 T033（生产部署文档）已完成；公网一旦暴露，下一步最大风险是管理员密码爆破
+2. 工作量小、改动小、风险低（仅在 `/api/auth/login` 加内存计数 + 429）
+3. 是 T035 / T037 落地的前置：备份恢复与排错文档都假定"登录端点不会被无脑打爆"
 4. 不需要数据库 schema 变更
-5. 不需要浏览器验收，验证靠 `pytest` 启动检测单元测试 + 启动日志
+5. 浏览器验收非必需，验证靠 `auth.test` 单元测试
 
 ---
 
 ## 11. 最终状态报告
 
 ```
-TASK=T031_DELIVERY_ROADMAP_REVIEW
-BASELINE_COMMIT=a0aca68
-CURRENT_LOCAL_MVP_READINESS=95% （核心链路完整、关键页面已就位、认证已保护；
-                                缺口集中于部署/运维文档、暴力破解防护、单实例强制）
-CURRENT_TEST_SERVER_READINESS=80% （同上；P0 任务解决后可小范围邀请用户）
-CURRENT_PUBLIC_PRODUCTION_READINESS=40% （P0 + P1 共 11 项未做；
-                                          含备份恢复、生产部署文档、登录限流、
-                                          OpenAPI 关闭、密钥轮换流程、排错指南）
+TASK=T033_PRODUCTION_DEPLOYMENT_AND_OPERATIONS_GUIDE
+BASELINE_COMMIT=30aafa0
+CURRENT_LOCAL_MVP_READINESS=98% （核心链路完整、关键页面已就位、认证已保护、
+                                部署文档齐全；缺口集中于登录限流与备份恢复）
+CURRENT_TEST_SERVER_READINESS=85% （T032 + T033 已完成；
+                                    剩余 T034 限流 / T035 备份 / T036 README 一致性后即可小范围邀请用户）
+CURRENT_PUBLIC_PRODUCTION_READINESS=50% （P0 剩 3 项 + P1 共 9 项未做；
+                                          关键运维链路（部署文档）已就位，
+                                          限流、备份、密钥轮换、OpenAPI 关闭、排错指南仍待补）
 COMPLETED_SINCE_T026=T027 前端订阅管理 / T028 前端手动扫描 / T029 前端数据源管理
-                     T030 API 鉴权 / T031 生产 CORS / T039 清理临时脚本
+                     T030 API 鉴权 / T031 生产 CORS / T032 单实例调度器保护
+                     T033 生产部署与运行指南 / T039 清理临时脚本
                      T040 .gitignore 更新 / T038 数据源健康监控摘要
-OBSOLETE_OLD_TASKS=T032（已并入 T042）/ T033（已并入 T042）
-                    T034（已并入 T043）/ T035（已并入 T039）
-                    T036（已并入 T044）/ T037（已并入 T045）
-P0_REMAINING=5
+OBSOLETE_OLD_TASKS=T032（旧）→ 已并入 T042 / T033（旧）→ 已并入 T042
+                    T034（旧）→ 已并入 T043 / T035（旧）→ 已并入 T039
+                    T036（旧）→ 已并入 T044 / T037（旧）→ 已并入 T045
+P0_REMAINING=3（T034 / T035 / T036）
 P1_REMAINING=6
 P2_REMAINING=9
-P0_TASKS=T032 单实例调度器保护
-         T033 生产部署与运行指南
-         T034 登录端点速率限制
+P0_TASKS=T034 登录端点速率限制
          T035 数据库备份与恢复脚本
          T036 Alembic 升级与 README 一致性
 P1_TASKS=T037 故障排错指南
@@ -349,13 +353,16 @@ P2_TASKS=T043 Dashboard 占位项真实化
          T049 监控与告警
          T050 PostgreSQL 切换工具链
          T051 删除未引用 PlaceholderView.vue
-FIRST_USER_TEST_REMAINING=5 （P0 全部）
-PRODUCTION_REMAINING=11 （P0 + P1 全部）
-NEXT_TASK=T032
-NEXT_TASK_REASON=多 worker 部署会重复抓取与发通知，且是 T033 文档落地的前提；
-                改动小、风险低、可在 T033 前完成
+FIRST_USER_TEST_REMAINING=3 （P0 剩余 T034 / T035 / T036）
+PRODUCTION_REMAINING=9 （P0 剩余 3 + P1 6）
+NEXT_TASK=T034
+NEXT_TASK_REASON=T032 + T033 已完成，下一最大风险是公网部署后管理员密码爆破；
+                登录限流改动小、风险低、可在 T035 备份脚本前完成
 ROADMAP_UPDATED=docs/delivery-gap-audit.md
+DEPLOYMENT_GUIDE=docs/production-deployment-guide.md
 FILES_MODIFIED=docs/delivery-gap-audit.md
+                docs/production-deployment-guide.md
+                README.md
 GIT_DIFF_CHECK=pending
 COMMIT_AUTHORIZATION_REQUIRED=yes
 COMMIT_STATUS=pending_authorization
@@ -383,11 +390,11 @@ CHECK_RESULT=pending_verification
 
 ### 12.2 下一步行动
 
-1. T032 — 拒绝多 worker 启动 scheduler（或文档强制 `--workers 1`）
-2. T033 — 写 `docs/operations/deployment.md`
-3. T034 — `/api/auth/login` 限流
-4. T035 — 备份与恢复脚本
-5. T036 — README 加入 `alembic upgrade head` 步骤
+1. T034 — 登录端点 `/api/auth/login` 速率限制
+2. T035 — 数据库备份与恢复脚本
+3. T036 — README "快速启动" 段加入 `alembic upgrade head`
+4. T037 — 故障排错完整指南（依赖 T033）
+5. T038 — 密钥轮换流程
 
 ### 12.3 最低"首批内部测试"完成标准
 
@@ -407,4 +414,4 @@ P0 + P1 全部完成 + 关键运维链路就位：
 ---
 
 *审计完成时间：2026-06-13*
-*审计人：AI Delivery Audit Agent (T031)*
+*审计人：AI Delivery Audit Agent (T033)*

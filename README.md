@@ -108,6 +108,25 @@ http://localhost:8000/api/health
 
 前端 Dashboard 页面会自动检测后端连接状态并显示 Connected / Disconnected。
 
+## 生产部署
+
+完整的生产部署与运行指南（systemd / Nginx / HTTPS / 升级 / 回滚 / 排错）：
+
+- [docs/production-deployment-guide.md](docs/production-deployment-guide.md)
+
+主要内容：
+
+- 单服务器 Ubuntu 22.04/24.04 部署架构
+- 生产环境变量清单与启动安全自检
+- 首次部署流程（创建用户、构建、Alembic、systemd、Nginx、HTTPS）
+- systemd 服务契约与多 worker 行为
+- Nginx + Let's Encrypt + Cookie Secure
+- 升级与回滚流程
+- 首次上线最小排错（21 个常见问题）
+- 上线前安全检查清单（9 大类）
+
+**重要边界**：当前仅支持**单服务器**部署（Scheduler 基于本地文件锁），**不支持多服务器 / NFS / 容器集群**。SQLite 仅适合 MVP 单管理员低并发场景。
+
 ## 测试方式
 
 ### 后端测试

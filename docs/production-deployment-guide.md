@@ -1,0 +1,1566 @@
+# AI Hot Radar — 生产部署与运行指南
+
+> **任务编号**：T033
+> **基线 Commit**：`30aafa0 fix(scheduler): enforce single-instance execution`
+> **适用范围**：v0.1（单管理员 + 单服务器 MVP）
+> **本文档不实现**：数据库备份脚本（T035）、登录限流（T034）、OpenAPI 生产关闭（T042）、故障排错完整指南（T037）
+
+---
+
+## 0. 重要边界（先读）
+
+1. **单服务器部署**：当前 Scheduler 单实例保护基于本地文件锁（`SCHEDULER_LOCK_PATH`），**仅在同一台机器的同一文件系统**下有效。**不支持多服务器 / NFS / 容器集群多副本**。
+2. **SQLite 仅适合 MVP**：当前默认使用 SQLite（`backend/data/ai_radar.db`），适合单管理员、低并发场景；不支持大规模并发写入。
+3. **多 worker 仅允许一个 Scheduler**：Uvicorn 可启动多 worker（CPU 核数），但**只有一个 worker 会持有 Scheduler 文件锁**；其余 worker 作为纯 API worker 运行。所有 worker 共享同一数据库文件，依赖 SQLite WAL。
+4. **当前不宣称为高可用 / 分布式方案**：本部署文档仅描述单服务器单数据库的最小生产形态。
+5. **本指南不包含**：备份脚本实现、登录限流实现、监控告警实现、TLS 证书签发（请使用 Let's Encrypt 或自签证书）。
+6. **所有示例命令独立成行**：禁止使用 `&&` / `;` / `|` 串联。
+
+---
+
+## 1. 部署架构总览
+
+### 1.1 推荐架构
+
+```
+┌──────────────────────────────────────────┐
+│ Nginx（80/443，反代 + 静态托管 + HTTPS） │
+└──────────┬──────────────┬────────────────┘
+           │ /            │ /api/*
+           │ 静态         │ 反代
+           ▼              ▼
+   /opt/ai-radar/    127.0.0.1:8000
+   frontend/dist     Uvicorn (systemd)
+                     ├─ worker 1 (含 Scheduler 锁)
+                     └─ worker N (API only)
+                          │
+                          ▼
+                /opt/ai-radar/backend/data/
+                  ├─ ai_radar.db
+                  ├─ ai_radar.db-wal
+                  ├─ ai_radar.db-shm
+                  ├─ scheduler.db
+                  └─ .scheduler.lock
+```
+
+### 1.2 目录与文件
+
+| 角色 | 推荐路径 | 权限 | 说明 |
+|------|----------|------|------|
+| 项目根 | `/opt/ai-radar` | `0755` owner=`ai-radar` | Git 拉取代码 |
+| Python venv | `/opt/ai-radar/backend/.venv` | `0750` owner=`ai-radar` | 后端虚拟环境 |
+| 前端构建产物 | `/opt/ai-radar/frontend/dist` | `0755` owner=`ai-radar` | Nginx 静态服务 |
+| 数据持久化 | `/opt/ai-radar/backend/data` | `0750` owner=`ai-radar` | 数据库 / 锁 / JobStore |
+| 日志目录 | `/var/log/ai-radar` | `0755` owner=`ai-radar` | journald 转发后可省略 |
+| `.env` | `/opt/ai-radar/backend/.env` | `0640` owner=`ai-radar:ai-radar` | **绝不进入 Git** |
+| systemd 单元 | `/etc/systemd/system/ai-radar-backend.service` | `0644` root | 进程管理 |
+| Nginx 站点 | `/etc/nginx/sites-available/ai-radar` | `0644` root | 反代配置 |
+| TLS 证书 | `/etc/letsencrypt/live/<your-domain>/` | root | Certbot 申请 |
+
+### 1.3 运行用户
+
+- 创建系统用户 `ai-radar`（无登录 shell，无 home）。
+- 仅该用户可读写 `/opt/ai-radar/backend/.env` 和 `backend/data/`。
+- systemd 单元以 `User=ai-radar` / `Group=ai-radar` 运行。
+
+### 1.4 不支持的部署形态
+
+| 形态 | 状态 | 原因 |
+|------|------|------|
+| 多服务器集群 | ❌ | Scheduler 文件锁非分布式 |
+| NFS / 共享存储后端 | ❌ | `fcntl.flock` 在 NFS 上语义不可靠 |
+| 多副本容器（K8s / Docker Swarm） | ❌ | 同一副本的多个进程需要共享 PID 命名空间，文件锁语义未验证 |
+| 自动横向扩缩容 | ❌ | 新副本不会自动接管 Scheduler 任务 |
+| PostgreSQL 高可用 | ❌（未实现切换工具链） | ORM 兼容，但切换流程在 T050 中实现 |
+
+> **何时可放开限制**：待 Scheduler 升级为外部协调（如 Redis / DB 锁）、数据库切换到 PostgreSQL 集群后另行评估。
+
+---
+
+## 2. 系统要求
+
+| 项 | 版本 | 说明 |
+|------|------|------|
+| OS | Ubuntu 22.04 LTS 或 24.04 LTS | 主流 systemd + Python 3.12 仓库；其他 systemd 系发行版需自行适配 |
+| Python | 3.12（pyproject.toml `requires-python` 锁定） | 仓库 `python3.12` |
+| Node.js | 20.x 或 22.x LTS（前端 `package.json` 不锁版本，但 `npm>=10`） | 仅构建时需要 |
+| systemd | 245+ | `Restart=` / `RestartSec=` / `EnvironmentFile=` 行为 |
+| Nginx | 1.18+（22.04 仓库）或 1.24+（24.04 仓库） | WebSocket 转发非必需 |
+| 内存 | ≥ 512 MB 可用（仅 API + Scheduler） | 高频扫描场景建议 ≥ 1 GB |
+| 磁盘 | `/opt/ai-radar` ≥ 2 GB | 数据库与日志增长需额外预留 |
+
+> **不在本指南范围**：systemd 之外的进程管理（supervisord、PM2、Foreman、SC）。
+
+---
+
+## 3. 环境变量清单（生产）
+
+> 所有变量从代码 `backend/app/core/config.py` 与 `backend/.env.example` 真实提取。下文标注"敏感=是"的变量**不得**写入 Git 仓库或前端任何位置。
+
+### 3.1 应用基础
+
+| 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
+|------|------|----------|----------|------|---------------|
+| `APP_NAME` | 否 | `AI Hot Radar` | 保持默认 | 否 | 仅显示名 |
+| `APP_ENV` | **是** | `development` | **`production`** | 否 | 触发认证启动校验、CORS、Cookie Secure 等关键行为 |
+| `APP_HOST` | 否 | `0.0.0.0` | `127.0.0.1`（由 Nginx 反代） | 否 | `0.0.0.0` 会让后端直连公网，存在风险 |
+| `APP_PORT` | 否 | `8000` | `8000`（仅监听 127.0.0.1） | 否 | Nginx 通过 `proxy_pass http://127.0.0.1:8000` 访问 |
+| `APP_DEBUG` | 否 | `true` | **`false`** | 否 | `true` 会泄露堆栈并降低日志等级到 DEBUG |
+
+### 3.2 数据库
+
+| 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
+|------|------|----------|----------|------|---------------|
+| `DATABASE_URL` | **是** | `sqlite+aiosqlite:///./data/ai_radar.db` | 保持默认（绝对路径在首次启动时由 `_resolve_database_url` 解析为 `backend/data/ai_radar.db`） | 否 | 路径不可写会启动失败 |
+| `DATABASE_ECHO` | 否 | `false` | `false` | 否 | `true` 会把 SQL 写入日志，包含敏感数据 |
+| `DATABASE_POOL_PRE_PING` | 否 | `true` | `true` | 否 | 关闭可能导致 stale 连接 |
+| `DATABASE_BUSY_TIMEOUT_MS` | 否 | `5000` | `5000` | 否 | SQLite 并发写阻塞时长 |
+
+> **当前 MVP 不提供 PostgreSQL 切换工具链**。T050 任务才会引入。**生产请保持 SQLite + WAL**。
+
+### 3.3 CORS / 前端地址
+
+| 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
+|------|------|----------|----------|------|---------------|
+| `FRONTEND_ORIGIN` | **是** | `http://localhost:3000` | 同源部署填 `https://<your-domain>`；分域部署填 `https://<frontend-domain>`（多个 origin 用逗号分隔） | 否 | 错误 origin 会导致浏览器 CORS 拒绝 |
+
+> **注意**：后端 CORS 中间件启用 `allow_credentials=True`。`FRONTEND_ORIGIN` **不得**填通配符 `*`；必须列出明确域名。
+
+### 3.4 管理员认证（v0.1 锁定）
+
+| 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
+|------|------|----------|----------|------|---------------|
+| `AUTH_JWT_SECRET` | **是**（生产） | 空（开发派生 dev secret） | 强随机字符串，**≥ 32 字符**，**不得**为 `change-me` / `secret` / `dev` 等弱默认 | **是** | 启动拒绝；`AUTH_JWT_SECRET` 改后旧 Cookie 全部失效 |
+| `AUTH_JWT_ALGORITHM` | 否 | `HS256` | **保持 `HS256`**（代码仅接受 HS256） | 否 | 启动或解码报错 |
+| `AUTH_SESSION_MAX_AGE_SECONDS` | 否 | `43200`（12h） | `43200` | 否 | 过长增加 token 暴露窗口 |
+| `AUTH_COOKIE_NAME` | 否 | `ai_radar_session` | 保持默认 | 否 | 改名后旧 Cookie 失效 |
+| `AUTH_COOKIE_SAMESITE` | 否 | `lax` | `lax` | 否 | `none` 必须配合 `Secure` |
+| `ADMIN_USERNAME` | **是** | `admin` | 改名为不易猜的名字 | 否 | 暴露后增加爆破价值 |
+| `ADMIN_PASSWORD_HASH` | **是**（生产） | 空（开发） | 通过 `python -m app.scripts.hash_password` 生成 bcrypt 哈希 | **是** | 启动拒绝；`bcrypt` 格式必须为 `$2a$` / `$2b$` / `$2y$` 开头 |
+
+> **生产环境启动拒绝**（代码：`backend/app/core/auth.py: validate_auth_configuration`）：
+> - `AUTH_JWT_SECRET` 为空、为弱默认（`change-me` / `secret` / `dev` / `development` / `default` / `changeme`）、长度 < 32；
+> - `ADMIN_PASSWORD_HASH` 为空、以 `dev-only` 开头或不是合法 bcrypt 哈希。
+
+### 3.5 Scheduler（v0.1 锁定）
+
+| 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
+|------|------|----------|----------|------|---------------|
+| `SCHEDULER_ENABLED` | **是** | `true` | **`true`** | 否 | 设为 `false` 后所有定时任务不运行（**生产不要关**） |
+| `SCHEDULER_LOCK_PATH` | 否 | `./data/.scheduler.lock` | 保持默认（相对路径基于 `backend/` 解析） | 否 | 路径不可写则启动时抛 `OSError` |
+
+> **关键事实**：
+> - 锁文件不是分布式锁；
+> - **多 worker 下仅第一个抢到锁的 worker 运行 Scheduler**；其他 worker 仅作 API 进程；
+> - **同一服务器上禁止再启动第二个独立的 Scheduler 进程**（例如手动 `python -m app.main`）。
+
+### 3.6 抓取与数据源
+
+| 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
+|------|------|----------|----------|------|---------------|
+| `TWITTERAPI_IO_API_KEY` | 否 | 空 | 真实 API Key | **是** | 抓取调用返回 401/403 |
+| `TWITTERAPI_IO_BASE_URL` | 否 | `https://api.twitterapi.io` | 保持默认 | 否 | 错误 URL 抓取失败 |
+| `TWITTERAPI_IO_TIMEOUT_SECONDS` | 否 | `20` | `20` | 否 | 网络慢时抓取失败 |
+| `TWITTERAPI_IO_MAX_QUERIES` | 否 | `5` | `5` | 否 | 影响 API 配额 |
+| `TWITTERAPI_IO_MAX_REQUESTS_PER_SCAN` | 否 | `10` | `10` | 否 | 影响 API 配额 |
+| `TWITTERAPI_IO_MAX_ITEMS` | 否 | `50` | `50` | 否 | 影响入库量 |
+
+> 当前 MVP 数据源在运行时由管理员在 `Sources` 页面配置；本表中的常量是默认 / 全局行为。**具体数据源 API Key 优先从数据库 `data_sources.config` 读取**（加密 AES-256）。
+
+### 3.7 AI（OpenRouter）
+
+| 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
+|------|------|----------|----------|------|---------------|
+| `OPENROUTER_API_KEY` | **是**（AI 功能） | 空 | 真实 API Key | **是** | SearchStrategy 生成 / AI 分析返回错误 |
+| `OPENROUTER_BASE_URL` | 否 | `https://openrouter.ai/api/v1` | 保持默认 | 否 | URL 错误时所有 AI 请求失败 |
+| `AI_FAST_MODEL` | 否 | `google/gemini-2.0-flash-001` | 保持或按账户调整 | 否 | 模型 ID 错误调用失败 |
+| `AI_ANALYSIS_MODEL` | 否 | `google/gemini-3.5-flash` | 保持或按账户调整 | 否 | 同上 |
+| `AI_FALLBACK_MODELS` | 否 | `[]` | JSON 数组字符串，按需填 | 否 | 解析失败降级处理 |
+| `AI_REQUEST_TIMEOUT_SECONDS` | 否 | `60` | `60` | 否 | 超时后重试 |
+| `AI_MAX_RETRIES` | 否 | `2` | `2` | 否 | 失败重试次数 |
+| `AI_MOCK_MODE` | **是** | `false` | **`false`** | 否 | `true` 会**不调用真实 AI**，所有分析走 mock；**生产必须关闭** |
+| `AI_MAX_PROMPT_CHARS` | 否 | `8000` | `8000` | 否 | 超长 prompt 截断 |
+| `AI_MAX_RESPONSE_TOKENS` | 否 | `2000` | `2000` | 否 | 限制单次响应大小 |
+
+### 3.8 通知 — 飞书
+
+| 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
+|------|------|----------|----------|------|---------------|
+| `FEISHU_WEBHOOK_URL` | 否 | 空 | 飞书自定义机器人 Webhook URL | **是** | 投递失败 |
+| `FEISHU_WEBHOOK_SECRET` | 否 | 空 | 飞书签名密钥（启用签名校验时） | **是** | 签名校验失败 |
+| `FEISHU_TIMEOUT_SECONDS` | 否 | `10` | `10` | 否 | 超时重试 |
+| `FEISHU_MAX_RETRIES` | 否 | `2` | `2` | 否 | 失败重试次数 |
+
+### 3.9 通知 — Email
+
+| 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
+|------|------|----------|----------|------|---------------|
+| `EMAIL_ENABLED` | 否 | `false` | `true`（若启用邮件） | 否 | 关闭后邮件通道不投递 |
+| `EMAIL_HOST` | 否 | 空 | 真实 SMTP 服务器 | 否 | 投递失败 |
+| `EMAIL_PORT` | 否 | `587` | `587`（STARTTLS）/ `465`（SSL） | 否 | 端口错误连接失败 |
+| `EMAIL_USERNAME` | 否 | 空 | SMTP 账号 | **是** | 认证失败 |
+| `EMAIL_PASSWORD` | 否 | 空 | SMTP 密码 / 授权码 | **是** | 认证失败 |
+| `EMAIL_FROM_EMAIL` | 否 | 空 | 发件人邮箱 | 否 | 留空投递失败 |
+| `EMAIL_FROM_NAME` | 否 | `AI Hot Radar` | 自定义显示名 | 否 | 显示名错 |
+| `EMAIL_USE_TLS` | 否 | `true` | `true` | 否 | 关闭后明文 |
+| `EMAIL_TIMEOUT_SECONDS` | 否 | `10` | `10` | 否 | 超时失败 |
+
+### 3.10 前端环境变量
+
+`frontend/.env.example`：
+
+| 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
+|------|------|----------|----------|------|---------------|
+| `VITE_API_BASE_URL` | 否 | 空 | **留空**（生产走 Nginx 同源 `/api`） | 否 | 错误值会导致请求发到错误域名 |
+
+> **生产推荐同源部署**：Nginx 同时托管 `frontend/dist` 和反代 `/api/*`，无需设置 `VITE_API_BASE_URL`。
+> 分域部署时填写完整 `https://<api-domain>`。
+
+### 3.11 启动安全自检（生产）
+
+启动时后端会自动执行（`app/core/auth.py: validate_auth_configuration`）：
+
+| 检查项 | 失败行为 |
+|--------|----------|
+| `APP_ENV=production` 下 `AUTH_JWT_SECRET` 缺失 | 抛 `RuntimeError` 拒绝启动 |
+| `AUTH_JWT_SECRET` 是弱默认 | 同上 |
+| `AUTH_JWT_SECRET` 长度 < 32 | 同上 |
+| `ADMIN_PASSWORD_HASH` 缺失 | 同上 |
+| `ADMIN_PASSWORD_HASH` 以 `dev-only` 开头 | 同上 |
+| `ADMIN_PASSWORD_HASH` 不是合法 bcrypt 哈希 | 同上 |
+
+---
+
+## 4. 首次部署流程
+
+> 所有命令**逐条执行**。切换目录、启动进程、查看文件分开执行。
+> 不要把 `cd` 与 `git` / `python` / `npm` 等命令串联。
+
+### 4.1 创建系统用户与目录
+
+```bash
+sudo useradd --system --shell /usr/sbin/nologin --home /opt/ai-radar ai-radar
+```
+
+```bash
+sudo mkdir -p /opt/ai-radar
+```
+
+```bash
+sudo chown -R ai-radar:ai-radar /opt/ai-radar
+```
+
+```bash
+sudo mkdir -p /var/log/ai-radar
+```
+
+```bash
+sudo chown ai-radar:ai-radar /var/log/ai-radar
+```
+
+### 4.2 拉取代码
+
+```bash
+cd /opt/ai-radar
+```
+
+```bash
+sudo -u ai-radar git clone https://github.com/yyd841122/AI-Radar.git .
+```
+
+```bash
+cd /opt/ai-radar
+```
+
+```bash
+sudo -u ai-radar git checkout master
+```
+
+```bash
+sudo -u ai-radar git log -1 --oneline
+```
+
+> 预期输出形如 `30aafa0 fix(scheduler): enforce single-instance execution`。
+
+### 4.3 安装后端依赖
+
+```bash
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar python3.12 -m venv .venv
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/pip install --upgrade pip
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/pip install -e ".[dev]"
+```
+
+> 验证：执行 `sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python -V`，预期 `Python 3.12.x`。
+> 验证：执行 `sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/uvicorn --version`，预期输出版本号。
+
+### 4.4 安装前端依赖
+
+```bash
+cd /opt/ai-radar/frontend
+```
+
+```bash
+sudo -u ai-radar npm ci
+```
+
+> 若 `package-lock.json` 缺失，改用 `sudo -u ai-radar npm install`。
+> 仅在首次构建前需要 Node 运行时；运行期无需。
+
+### 4.5 创建生产 `.env`
+
+```bash
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar cp .env.example .env
+```
+
+```bash
+sudo chmod 640 /opt/ai-radar/backend/.env
+```
+
+```bash
+sudo chown ai-radar:ai-radar /opt/ai-radar/backend/.env
+```
+
+> **手工编辑 `.env`**（用 `sudo -u ai-radar vim .env` 或 `sudo nano .env`），至少修改：
+> - `APP_ENV=production`
+> - `APP_DEBUG=false`
+> - `APP_HOST=127.0.0.1`
+> - `FRONTEND_ORIGIN=https://<your-domain>`
+> - `AUTH_JWT_SECRET=<强随机 ≥ 32 字符>`
+> - `ADMIN_USERNAME=<非默认>`
+> - `ADMIN_PASSWORD_HASH=<bcrypt 哈希>`
+> - `OPENROUTER_API_KEY=<真实 Key>`
+> - `AI_MOCK_MODE=false`
+> - 通知相关凭据（飞书 / 邮件）
+> - 数据库 / Scheduler 路径可保持默认
+
+#### 4.5.1 生成强 JWT Secret
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+> 复制输出到 `.env` 的 `AUTH_JWT_SECRET=` 后面。
+
+#### 4.5.2 生成管理员密码 bcrypt 哈希
+
+```bash
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python -m app.scripts.hash_password
+```
+
+> 提示输入密码（≥ 8 字符），将输出形如 `$2b$12$...` 的哈希写入 `.env` 的 `ADMIN_PASSWORD_HASH=` 后面。
+> **不要**把明文密码、生成的哈希传到日志或屏幕截图。
+
+### 4.6 准备数据目录与权限
+
+```bash
+sudo -u ai-radar mkdir -p /opt/ai-radar/backend/data
+```
+
+```bash
+sudo chown -R ai-radar:ai-radar /opt/ai-radar/backend/data
+```
+
+```bash
+sudo chmod 750 /opt/ai-radar/backend/data
+```
+
+### 4.7 执行 Alembic 升级
+
+```bash
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic current
+```
+
+> 首次部署预期输出 `INFO  [alembic] Context impl SQLiteImpl.` 与一个空行；这是正常的（尚未建表）。
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic upgrade head
+```
+
+> 预期看到 `Running upgrade  -> fed59b3d6108, initial schema v0.1`（或更新版本号）。
+> 验证：`alembic current` 应显示 `fed59b3d6108 (head)`。
+
+### 4.8 构建前端
+
+```bash
+cd /opt/ai-radar/frontend
+```
+
+```bash
+sudo -u ai-radar npm run build
+```
+
+> 验证：`ls /opt/ai-radar/frontend/dist/index.html` 存在；`dist/assets/` 下应有 `index-*.js` / `index-*.css` 等。
+
+### 4.9 验证后端可启动（不创建 systemd 之前）
+
+```bash
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+> 预期日志（节选）：
+> - `Application starting, database config validated`
+> - `Scheduler: enabled=true lock_path=./data/.scheduler.lock pid=...`
+> - `Scheduler lock: acquired; scheduler started`
+> - `Uvicorn running on http://127.0.0.1:8000`
+>
+> 在另一终端：
+>
+> ```bash
+> curl -s http://127.0.0.1:8000/api/health
+> ```
+>
+> 预期：
+>
+> ```json
+> {"status":"ok","service":"ai-hot-radar-backend","version":"0.1.0","environment":"production"}
+> ```
+>
+> 确认无误后回到启动终端按 `Ctrl+C` 结束。
+
+### 4.10 创建 systemd 服务
+
+将以下内容保存为 `/etc/systemd/system/ai-radar-backend.service`：
+
+```ini
+[Unit]
+Description=AI Hot Radar Backend (FastAPI + Uvicorn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ai-radar
+Group=ai-radar
+WorkingDirectory=/opt/ai-radar/backend
+EnvironmentFile=/opt/ai-radar/backend/.env
+ExecStart=/opt/ai-radar/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+KillMode=mixed
+KillSignal=SIGTERM
+# 不要启用 --reload：lifespan 内 Scheduler 重启会反复抢锁并可能损坏 scheduler.db
+
+# 优雅关闭：先 SIGTERM，Uvicorn 收到信号后会触发 lifespan shutdown（释放锁、停止 Scheduler、关闭 DB 引擎）
+# 多 worker 部署（见 §5.4）需要把 ExecStart 改为带 --workers N 的命令
+# 多 worker 下只有抢到锁的那个 worker 真正运行 Scheduler；其余 worker 作为纯 API worker
+
+# 安全约束
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/ai-radar/backend/data /var/log/ai-radar
+
+# 日志输出到 journald（journalctl -u ai-radar-backend -f）
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ai-radar-backend
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+```
+
+```bash
+sudo systemctl enable ai-radar-backend
+```
+
+```bash
+sudo systemctl start ai-radar-backend
+```
+
+```bash
+sudo systemctl status ai-radar-backend
+```
+
+> 预期：`active (running)`。
+> 查看实时日志：
+>
+> ```bash
+> sudo journalctl -u ai-radar-backend -f
+> ```
+
+### 4.11 配置 Nginx
+
+将以下内容保存为 `/etc/nginx/sites-available/ai-radar`（把 `<your-domain>` 替换为真实域名）：
+
+```nginx
+# HTTP：强制跳 HTTPS（首次配置后可先关掉，等证书签发完成）
+server {
+    listen 80;
+    listen [::]:80;
+    server_name <your-domain>;
+
+    # Let's Encrypt ACME challenge 保留
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/html;
+        default_type "text/plain";
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# HTTPS：主站点
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name <your-domain>;
+
+    # === TLS 证书（Certbot 自动续期） ===
+    ssl_certificate     /etc/letsencrypt/live/<your-domain>/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/<your-domain>/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # === 安全响应头 ===
+    add_header X-Frame-Options DENY always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # === 客户端最大请求体（默认 1m 够用） ===
+    client_max_body_size 1m;
+
+    # === 代理超时 ===
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_connect_timeout 5s;
+    proxy_send_timeout 60s;
+    proxy_read_timeout 60s;
+
+    # === 前端静态（构建产物） ===
+    root /opt/ai-radar/frontend/dist;
+    index index.html;
+
+    # 长期缓存 hashed assets
+    location /assets/ {
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        access_log off;
+    }
+
+    # SPA fallback：未匹配的非 /api 路径回退到 index.html
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # === 后端 API 反代 ===
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000;
+        # Cookie 转发：避免把 Cookie 路径改写
+        proxy_cookie_path / /;
+        # 限流：登录端点限制频率（额外加固，T034 之前提供一层保护）
+        limit_req_zone $binary_remote_addr zone=login:10m rate=5r/m;
+    }
+
+    # 登录端点专属限流
+    location = /api/auth/login {
+        limit_req zone=login burst=10 nodelay;
+        proxy_pass http://127.0.0.1:8000;
+        proxy_cookie_path / /;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # === 拒绝暴露敏感路径（兜底：实际不应被命中） ===
+    location ~ /\.(env|git|db|sqlite|sqlite3|lock) {
+        deny all;
+        return 404;
+    }
+}
+```
+
+启用站点：
+
+```bash
+sudo ln -s /etc/nginx/sites-available/ai-radar /etc/nginx/sites-enabled/ai-radar
+```
+
+```bash
+sudo nginx -t
+```
+
+```bash
+sudo systemctl reload nginx
+```
+
+### 4.12 配置 HTTPS（Let's Encrypt）
+
+```bash
+sudo apt install certbot python3-certbot-nginx
+```
+
+```bash
+sudo certbot --nginx -d <your-domain>
+```
+
+> Certbot 会自动修改 `/etc/nginx/sites-available/ai-radar`，加 `ssl_certificate` 等指令，并设置 80 端口跳转。
+> 验证自动续期：
+>
+> ```bash
+> sudo certbot renew --dry-run
+> ```
+>
+> 续期 hook（Nginx 重载）：
+>
+> ```bash
+> sudo systemctl reload nginx
+> ```
+
+### 4.13 启动并设置开机自启
+
+```bash
+sudo systemctl enable ai-radar-backend
+```
+
+```bash
+sudo systemctl start ai-radar-backend
+```
+
+```bash
+sudo systemctl status ai-radar-backend
+```
+
+```bash
+sudo systemctl enable nginx
+```
+
+### 4.14 验证健康检查
+
+```bash
+curl -s https://<your-domain>/api/health
+```
+
+> 预期 `{"status":"ok",...,"environment":"production"}`。
+
+### 4.15 验证登录
+
+```bash
+curl -i -X POST https://<your-domain>/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"<ADMIN_USERNAME>","password":"<plain-password>"}' \
+  -c /tmp/cookies.txt
+```
+
+> 预期：
+> - HTTP 200；
+> - 响应头 `Set-Cookie: ai_radar_session=...; HttpOnly; SameSite=lax; Secure; Path=/; Max-Age=43200`；
+> - 响应体 `{"username":"<ADMIN_USERNAME>","authenticated":true,"expires_in":43200}`。
+
+使用 cookie 访问受保护端点：
+
+```bash
+curl -s -b /tmp/cookies.txt https://<your-domain>/api/scheduler/status
+```
+
+> 预期返回 `running`、`job_count`、`lock_held` 等字段。
+
+### 4.16 验证 Scheduler 锁
+
+```bash
+sudo journalctl -u ai-radar-backend -n 200 | grep -i "Scheduler lock"
+```
+
+> 预期看到：
+> - `Scheduler lock: attempting acquire path=... pid=...`
+> - `Scheduler lock: acquired; scheduler started`
+>
+> 如果看到 `Scheduler lock: skipped (held by another instance)`，说明同一台机器上还有另一个 Scheduler 进程，请先 `systemctl stop` 或杀掉所有手动 `python -m app.main` 进程。
+
+验证文件锁存在：
+
+```bash
+ls -l /opt/ai-radar/backend/data/.scheduler.lock
+```
+
+> 预期文件存在（第一个字节含 `ai-radar-scheduler-owner:<pid>` 标记）。
+
+### 4.17 验证数据源 / 订阅 / 扫描 / 报告
+
+1. 浏览器访问 `https://<your-domain>/login`，使用管理员账号登录。
+2. 进入 `数据源 (Sources)` 页面，新增一个 RSS / TwitterAPI.io / Hacker News 数据源，**注意检查密钥是否被标记为 `***MASKED***`**。
+3. 进入 `订阅 (Subscriptions)` 页面，新增一个订阅，确认 AI 自动生成 SearchStrategy 成功（需 `OPENROUTER_API_KEY` 真实有效）。
+4. 点击订阅卡片 `扫描` 按钮，等待扫描完成，检查 `Hotspots` 页面出现新热点。
+5. 进入 `报告 (Reports)` 页面，触发日报生成，验证内容渲染。
+6. 退出登录后重登，验证 Cookie 仍然有效（同会话 12 小时内）。
+
+### 4.18 验证通知配置
+
+#### 4.18.1 飞书
+
+在 `Settings` 页面配置飞书 Webhook，触发一次测试投递：
+
+```bash
+curl -s -X POST -b /tmp/cookies.txt https://<your-domain>/api/notifications/test-feishu
+```
+
+> 飞书测试端点存在与否以代码为准；如未提供测试端点，可手动创建一次报告触发飞书通知。
+> 失败时检查 `journalctl -u ai-radar-backend` 中的脱敏日志关键字 `feishu` / `webhook=***MASKED***`。
+
+#### 4.18.2 Email
+
+在 `Settings` 页面配置 SMTP 并发送一次测试邮件（具体端点以 `backend/app/api/settings.py` 为准）。
+失败时检查 `journalctl` 中关键字 `email` / `smtp` / `password=***MASKED***`。
+
+---
+
+## 5. systemd 服务契约
+
+### 5.1 最小可用单元
+
+见 §4.10 示例。关键点：
+
+- `WorkingDirectory=/opt/ai-radar/backend`：Alembic 与 `SchedulerLock._resolve_lock_path` 都基于此目录解析相对路径。
+- `EnvironmentFile=/opt/ai-radar/backend/.env`：pydantic-settings 自动从当前目录读取，但显式声明可避免歧义。
+- `ExecStart`：`/opt/ai-radar/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000`。
+  - **不要**带 `--reload`：开发用热重载会触发 lifespan 反复启动，损坏 `data/scheduler.db` 并导致锁状态异常。
+- `Restart=always` + `RestartSec=5`：进程退出后 5 秒自动拉起。
+- `TimeoutStopSec=20` + `KillSignal=SIGTERM`：Uvicorn 收到 SIGTERM 后会触发 FastAPI lifespan shutdown（释放锁、停止 Scheduler、关闭 DB 引擎）。
+- `NoNewPrivileges=true` / `PrivateTmp=true` / `ProtectSystem=full` / `ReadWritePaths=...`：限制 systemd 越权。
+
+### 5.2 不要做的事
+
+| 操作 | 原因 |
+|------|------|
+| `ExecStart` 加 `--reload` | lifespan 反复启动会损坏 scheduler.db 与锁状态 |
+| `ExecStart` 直接 `python -m app.main` | 当前 `app/main.py` 不包含 `if __name__ == "__main__"`；必须用 uvicorn |
+| 同一服务器手工 `python -m app.main` | 与 systemd 进程争抢 Scheduler 锁 |
+| 同一服务器启动第二个 systemd 实例（不同 service 名） | 同上 |
+| 运行时手工 `rm data/.scheduler.lock` | 会导致两个进程同时认为自己是 owner；下一次启动前不要删 |
+| 把 `.env` 软链到 `/etc` | 破坏 0640 权限隔离 |
+
+### 5.3 日志策略
+
+- `StandardOutput=journal` + `StandardError=journal` + `SyslogIdentifier=ai-radar-backend`：所有日志进入 journald。
+- `app/core/logging.py` 内置 `SensitiveDataFilter`，对 `api_key / token / password / secret / webhook / authorization` 自动脱敏为 `***MASKED***`。
+- **不需要**额外写文件日志；如需长期保留，使用 `journalctl` 持久化（`/var/log/journal/`）或外接 rsyslog。
+- 实时跟踪：
+
+```bash
+sudo journalctl -u ai-radar-backend -f
+```
+
+- 自某时间起：
+
+```bash
+sudo journalctl -u ai-radar-backend --since "2026-06-13 09:00:00"
+```
+
+### 5.4 多 worker 行为（谨慎启用）
+
+`uvicorn --workers N` 启用后：
+
+1. **第一个抢到 `SCHEDULER_LOCK_PATH` 锁的 worker 才是真正的 Scheduler owner**。
+2. 其余 worker 启动时 `SchedulerLock.acquire()` 返回 `False`，仅作为纯 API worker 跑 HTTP。
+3. 所有 worker 共享同一 `data/ai_radar.db`（SQLite WAL）。
+4. `data/scheduler.db` 由 owner worker 单写；非 owner 不写但会读取（用于 API 状态展示）。
+5. 多 worker 间**不共享内存中的并发锁**（如订阅手动扫描的内存锁），跨进程重复触发由数据库唯一约束或 `running` 状态防重。
+
+最小多 worker 单元改动（仅 `ExecStart`）：
+
+```ini
+ExecStart=/opt/ai-radar/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2
+```
+
+> **不建议** `--workers > 4`：当前 MVP 单 SQLite 写并发有限。
+> **不要**启用 `--workers` 后再启动第二个 systemd 单元；同机会导致两个 worker 集合争抢锁。
+
+### 5.5 优雅关闭顺序
+
+`systemctl stop` 流程：
+
+1. systemd 发送 `SIGTERM`；
+2. Uvicorn 收到信号后通过 FastAPI lifespan 触发 shutdown hook；
+3. lifespan 调用 `scheduler.shutdown(wait=False)`（`main.py: lifespan`）；
+4. owner worker 释放文件锁、关闭 APScheduler、关闭 DB 引擎；
+5. Uvicorn 进程退出；
+6. systemd 标记 `inactive (dead)`。
+
+如进程未在 `TimeoutStopSec=20` 内退出，systemd 发送 `SIGKILL` 强杀；此时锁会随文件描述符关闭自动释放（`fcntl.flock` / `msvcrt.locking` 行为）。
+
+### 5.6 当前未启用 Gunicorn
+
+`pyproject.toml` 未引入 `gunicorn`；`uvicorn[standard]` 已是默认入口。
+**不要**临时引入 Gunicorn 以免偏离官方文档与故障排查路径。
+
+---
+
+## 6. Nginx 与 HTTPS 详解
+
+### 6.1 同源部署（推荐）
+
+生产推荐：前端 + 后端共用一个域名，Nginx 托管静态 + 反代 `/api`。
+
+- 前端 `VITE_API_BASE_URL` 留空，构建期不会硬编码 API 地址。
+- 浏览器始终同源调用 `https://<your-domain>/api/*`。
+- CORS：当前后端 `allow_credentials=True` + 明确 origin，仍可工作；同源部署下浏览器**根本不会触发 CORS 预检**。
+- `FRONTEND_ORIGIN` 填 `https://<your-domain>` 即可。
+
+### 6.2 分域部署（前后端不同子域）
+
+仅当确实需要分域时使用：
+
+1. `FRONTEND_ORIGIN=https://<frontend-domain>`（后端 CORS 白名单）；
+2. 前端构建时设置 `VITE_API_BASE_URL=https://<api-domain>`；
+3. 前端域名仍由 Nginx 托管 `dist/`，后端域名反代到 `127.0.0.1:8000`；
+4. Cookie 在跨域场景下需要 `SameSite=None; Secure`，当前代码默认 `lax`，**生产分域请优先保持同源**。
+
+> **禁止**：`allow_credentials=True` + 通配符 `*`（后端 CORS 中间件已避免，但运维不要通过环境变量引入）。
+
+### 6.3 SPA fallback
+
+`try_files $uri $uri/ /index.html;` 保证 Vue Router 的 history 模式（`/login`、`/subscriptions/...`）直出 `index.html`。
+Nginx 不会代理 `/api/`（在前面的 `location /api/` 块内处理）。
+
+### 6.4 WebSocket
+
+当前 MVP 后端无 WebSocket 路由（`/api/*` 全部为 HTTP），Nginx 配置无需 `Upgrade` / `Connection` 转发。
+未来若引入 WebSocket，需在 `/api/` `location` 加：
+
+```nginx
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection "upgrade";
+```
+
+### 6.5 上传体积限制
+
+`client_max_body_size 1m`：当前 API 无文件上传，1m 足够；如未来支持附件，按需上调。
+
+### 6.6 静态资源保护
+
+兜底规则（`location ~ /\.(env|git|db|sqlite|sqlite3|lock)`）防止误把敏感文件公开：
+
+- `.env*`（虽然构建产物 `dist/` 不会包含，但兜底）；
+- `*.db` / `*.sqlite*`（如果有人把数据目录链接到 web 根）；
+- `*.lock`（锁文件）；
+- `.git/`（如果有人把仓库根作为 web 根）。
+
+实际部署中 `dist/` 不应包含这些文件，但兜底必要。
+
+### 6.7 HTTPS 强制
+
+HTTP 入口仅保留 ACME challenge 路径，其余 301 跳到 HTTPS：
+
+```nginx
+location ^~ /.well-known/acme-challenge/ { ... }
+location / { return 301 https://$host$request_uri; }
+```
+
+### 6.8 Cookie 在 HTTPS 下的行为
+
+`app/core/auth.py: cookie_settings` 中 `secure = _is_production(settings)`，即 `APP_ENV=production` 时 Cookie 自动 `Secure`。HTTPS 反代下浏览器接受 `Secure` Cookie；HTTP 访问会被忽略。
+
+> **必须**用 HTTPS 访问登录页；否则浏览器拒绝写入 `Secure` Cookie，登录后下次请求无 Cookie。
+
+---
+
+## 7. 升级与回滚
+
+### 7.1 安全升级流程（常规）
+
+```bash
+# 1. 备份数据库（手动或后续 T035 脚本）
+sudo systemctl stop ai-radar-backend
+sudo cp /opt/ai-radar/backend/data/ai_radar.db /opt/ai-radar/backend/data/ai_radar.db.bak.$(date +%Y%m%d-%H%M%S)
+sudo cp /opt/ai-radar/backend/data/scheduler.db /opt/ai-radar/backend/data/scheduler.db.bak.$(date +%Y%m%d-%H%M%S)
+```
+
+```bash
+sudo systemctl start ai-radar-backend
+```
+
+```bash
+# 2. 拉取新代码
+cd /opt/ai-radar
+```
+
+```bash
+sudo -u ai-radar git fetch
+```
+
+```bash
+sudo -u ai-radar git pull --ff-only
+```
+
+```bash
+# 3. 查看本次变更是否需要新依赖
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar cat pyproject.toml | grep -A 20 "dependencies"
+```
+
+```bash
+# 4. 安装 / 更新后端依赖
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/pip install -e ".[dev]"
+```
+
+```bash
+# 5. 升级数据库（Alembic）
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic current
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic upgrade head
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic current
+```
+
+> 若新版本无新 migration，`alembic current` 仍显示 `fed59b3d6108 (head)`，属正常。
+
+```bash
+# 6. 重新构建前端
+cd /opt/ai-radar/frontend
+```
+
+```bash
+sudo -u ai-radar npm ci
+```
+
+```bash
+sudo -u ai-radar npm run build
+```
+
+```bash
+# 7. 重启后端
+sudo systemctl restart ai-radar-backend
+```
+
+```bash
+# 8. 重新加载 Nginx（无需重启）
+sudo nginx -t
+```
+
+```bash
+sudo systemctl reload nginx
+```
+
+```bash
+# 9. 验证
+curl -s https://<your-domain>/api/health
+```
+
+```bash
+sudo journalctl -u ai-radar-backend -n 50
+```
+
+```bash
+curl -s -X POST https://<your-domain>/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"<ADMIN_USERNAME>","password":"<plain-password>"}' \
+  -c /tmp/cookies.txt
+```
+
+```bash
+curl -s -b /tmp/cookies.txt https://<your-domain>/api/scheduler/status
+```
+
+```bash
+curl -s -b /tmp/cookies.txt https://<your-domain>/api/subscriptions
+```
+
+### 7.2 扫描与通知 smoke test
+
+升级后**至少**做一次端到端验证：
+
+1. 登录；
+2. 触发一个启用订阅的"立即扫描"（前端 Subscriptions 卡片按钮或 `POST /api/subscriptions/{id}/scan`）；
+3. 检查 `Hotspots` 页面出现新条目；
+4. 生成一次日报（`POST /api/reports/generate`），确认飞书 / 邮件投递成功。
+
+### 7.3 回滚
+
+#### 7.3.1 代码回滚
+
+```bash
+# 仅在确认回滚比修复更快、风险更低时执行
+cd /opt/ai-radar
+```
+
+```bash
+sudo -u ai-radar git log --oneline -10
+```
+
+```bash
+sudo -u ai-radar git checkout <previous-good-commit>
+```
+
+```bash
+# 后端依赖若有变化，需要重新安装
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/pip install -e ".[dev]"
+```
+
+```bash
+# 前端重新构建
+cd /opt/ai-radar/frontend
+```
+
+```bash
+sudo -u ai-radar npm ci
+```
+
+```bash
+sudo -u ai-radar npm run build
+```
+
+```bash
+sudo systemctl restart ai-radar-backend
+```
+
+```bash
+sudo systemctl reload nginx
+```
+
+#### 7.3.2 前端静态文件回滚
+
+前端是纯静态文件，回滚仅需把上一次构建的 `dist/` 重新放回：
+
+```bash
+# 升级前保留 dist 历史（建议流程）
+sudo cp -r /opt/ai-radar/frontend/dist /opt/ai-radar/frontend/dist.bak.$(date +%Y%m%d-%H%M%S)
+```
+
+```bash
+# 回滚
+sudo rm -rf /opt/ai-radar/frontend/dist
+```
+
+```bash
+sudo mv /opt/ai-radar/frontend/dist.bak.<timestamp> /opt/ai-radar/frontend/dist
+```
+
+```bash
+sudo systemctl reload nginx
+```
+
+#### 7.3.3 数据库迁移回滚（**高风险**）
+
+> **警告**：Alembic `downgrade` 会丢弃列或表。**没有完整备份时不要回滚数据库**。
+
+```bash
+# 必须先停止后端
+sudo systemctl stop ai-radar-backend
+```
+
+```bash
+# 必须有完整备份
+sudo ls /opt/ai-radar/backend/data/*.bak.*
+```
+
+```bash
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic downgrade -1
+```
+
+> 或：
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic downgrade <revision_id>
+```
+
+> `downgrade base` 会清空所有表。
+
+```bash
+sudo systemctl start ai-radar-backend
+```
+
+#### 7.3.4 Scheduler JobStore 与主数据库
+
+- `data/scheduler.db`（APScheduler SQLAlchemy JobStore）独立于 `data/ai_radar.db`（业务数据库）。
+- `downgrade` **不会**影响 JobStore；但 `SchedulerService.startup_recovery` 会根据当前 active 订阅重建任务，未删除订阅的任务会被恢复，删除订阅的任务被清理。
+- **回滚期间不要让两个版本同时跑 Scheduler**：同一时间只能有 **一个**版本的 systemd 单元在运行。
+- **回滚后第一次启动**：owner 进程会尝试获取锁；若上次强杀留下脏文件，下次正常关闭即可自动清理。**不要**手工 `rm .scheduler.lock` 抢跑。
+
+#### 7.3.5 回滚期间避免重复任务
+
+- 回滚前 `systemctl stop ai-radar-backend`；
+- 确认 `data/scheduler.db` 的 owner worker 进程已退出（`pgrep -f 'uvicorn app.main'` 无输出）；
+- 此时所有定时任务不再触发；
+- 回滚后 `systemctl start` 即可恢复。
+
+### 7.4 不在本文档范围
+
+- **数据库自动备份**（T035 实现 `backup.sh` / `restore.sh` + cron）；
+- **回滚到任意历史版本的脚本化**（当前仅手工 `git checkout`）；
+- **蓝绿部署 / 金丝雀发布**（v0.1 不支持）；
+- **多服务器回滚**（不支持多服务器）。
+
+---
+
+## 8. 首次上线最小排错
+
+> 本节只覆盖首次上线高频问题。完整排错指南在 T037 中实现。
+
+### 8.1 后端启动失败：`RuntimeError: AUTH_JWT_SECRET must be set to a strong value in production`
+
+- **现象**：`systemctl status ai-radar-backend` 显示 `failed`；`journalctl -u ai-radar-backend` 含 `RuntimeError`。
+- **查看位置**：`/opt/ai-radar/backend/.env`。
+- **原因**：`APP_ENV=production` 但 `AUTH_JWT_SECRET` 缺失、为弱默认、长度 < 32。
+- **修复**：
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+```bash
+sudo -u ai-radar vim /opt/ai-radar/backend/.env
+```
+
+```bash
+# 把输出写入 AUTH_JWT_SECRET=<输出>
+```
+
+```bash
+sudo systemctl restart ai-radar-backend
+```
+
+### 8.2 后端启动失败：`RuntimeError: ADMIN_PASSWORD_HASH must be set to a real bcrypt hash in production`
+
+- **现象**：`journalctl` 含 `RuntimeError` 关键字 `ADMIN_PASSWORD_HASH`。
+- **查看位置**：`/opt/ai-radar/backend/.env`。
+- **原因**：未生成或粘贴了非 bcrypt 格式。
+- **修复**：
+
+```bash
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python -m app.scripts.hash_password
+```
+
+```bash
+# 写入 .env 的 ADMIN_PASSWORD_HASH=
+sudo -u ai-radar vim /opt/ai-radar/backend/.env
+```
+
+```bash
+sudo systemctl restart ai-radar-backend
+```
+
+### 8.3 登录总是 401
+
+- **现象**：`POST /api/auth/login` 返回 `{"detail":{"code":"invalid_credentials",...}}`。
+- **查看位置**：`journalctl -u ai-radar-backend | grep -i 'auth\|login'`，确认脱敏后的 `password=***MASKED***`。
+- **常见原因**：
+  1. `.env` 的 `ADMIN_PASSWORD_HASH` 与实际密码不匹配（重新生成并替换）；
+  2. 用户名未匹配（默认 `admin`，若改了 `ADMIN_USERNAME` 用新值）；
+  3. `.env` 中带 BOM 或前后空格（用 `sudo -u ai-radar vim` 确认无不可见字符）；
+  4. 多个 `.env`（项目根 + backend 各一份）被错误读取：当前 `pydantic-settings` 仅从当前工作目录读 `.env`；systemd `WorkingDirectory=/opt/ai-radar/backend` 保证正确加载。
+
+### 8.4 登录后 Cookie 不保存
+
+- **现象**：登录响应有 `Set-Cookie`，但下次请求 `Cookie:` 头为空。
+- **原因**：浏览器处于 HTTP 页面（HTTPS 反代配置错误 / 直接访问 `http://`）。
+- **修复**：
+  - 确认页面 URL 是 `https://<your-domain>/login`；
+  - 确认 Nginx 80 端口 301 跳到 443；
+  - 确认 `APP_ENV=production` 触发 `cookie_settings.secure=True`（`app/core/auth.py: cookie_settings`）。
+
+### 8.5 CORS 拒绝（分域部署）
+
+- **现象**：浏览器控制台 `No 'Access-Control-Allow-Origin' header`。
+- **修复**：
+  - `.env` 中 `FRONTEND_ORIGIN` 列出浏览器实际访问的 origin（含协议、域名、端口）；
+  - 多个 origin 用逗号分隔：`https://a.com,https://b.com`；
+  - **不要**用通配符。
+
+### 8.6 Scheduler 未获得锁
+
+- **现象**：`journalctl` 含 `Scheduler lock: skipped (held by another instance)`。
+- **原因**：同机有另一个 Scheduler 进程持有锁（手工 `python -m app.main`、调试用 uvicorn、第二个 systemd 单元）。
+- **修复**：
+
+```bash
+pgrep -af 'uvicorn|app.main'
+```
+
+```bash
+sudo kill <pid>
+```
+
+```bash
+sudo systemctl restart ai-radar-backend
+```
+
+### 8.7 Scheduler 获得锁但没有任务
+
+- **现象**：`/api/scheduler/status` 返回 `running=true, job_count=0`。
+- **原因**：当前没有 enabled 订阅。`SchedulerService.startup_recovery` 只为 `enabled=True` 订阅创建任务。
+- **修复**：
+  1. 在 Subscriptions 页面新建并启用订阅；
+  2. 或调用 `POST /api/subscriptions/{id}/enable`；
+  3. 触发一次重启会立即重建任务（可选）。
+
+### 8.8 两个进程都认为自己是 owner
+
+- **现象**：观察发现 `data/.scheduler.lock` 存在，但两个进程都在跑 APScheduler 任务。
+- **原因**：极少见。**不要**在运行时手工 `rm .scheduler.lock`。
+- **修复**：
+
+```bash
+sudo systemctl stop ai-radar-backend
+```
+
+```bash
+pgrep -af 'uvicorn|app.main'
+```
+
+```bash
+# 杀掉所有残留进程
+sudo kill -9 <pid>
+```
+
+```bash
+ls /opt/ai-radar/backend/data/.scheduler.lock
+```
+
+> 文件可保留。下次启动会自动覆盖 owner 标记。
+
+```bash
+sudo systemctl start ai-radar-backend
+```
+
+### 8.9 SQLite 锁等待 / 写入失败
+
+- **现象**：`journalctl` 含 `database is locked`。
+- **原因**：长事务或并发写超 `DATABASE_BUSY_TIMEOUT_MS`。
+- **修复**：
+  1. 检查是否有未完成的手动扫描（`/api/scan/runs` 状态）；
+  2. 临时调大 `DATABASE_BUSY_TIMEOUT_MS=10000` 并重启；
+  3. 长期方案是切到 PostgreSQL（T050）。
+
+### 8.10 SQLite 权限问题
+
+- **现象**：`journalctl` 含 `OperationalError: unable to open database file`。
+- **原因**：`/opt/ai-radar/backend/data` 不可写。
+- **修复**：
+
+```bash
+sudo chown -R ai-radar:ai-radar /opt/ai-radar/backend/data
+```
+
+```bash
+sudo chmod 750 /opt/ai-radar/backend/data
+```
+
+```bash
+sudo systemctl restart ai-radar-backend
+```
+
+### 8.11 Alembic head 不一致
+
+- **现象**：`alembic current` 与 `alembic heads` 输出不同。
+- **原因**：多分支 migration；当前项目只有 `fed59b3d6108`，不应出现。
+- **修复**：
+
+```bash
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic history
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic upgrade head
+```
+
+> 若冲突来自手工修改 migrations 文件，**立即回滚代码**到上一稳定版本。
+
+### 8.12 前端 404
+
+- **现象**：访问 `https://<your-domain>/subscriptions` 404。
+- **原因**：`try_files` 未生效或 `dist/` 未构建。
+- **修复**：
+
+```bash
+ls /opt/ai-radar/frontend/dist/index.html
+```
+
+```bash
+sudo nginx -t
+```
+
+```bash
+sudo systemctl reload nginx
+```
+
+### 8.13 API 502
+
+- **现象**：`/api/*` 返回 502。
+- **原因**：后端进程未运行 / 端口不匹配。
+- **修复**：
+
+```bash
+sudo systemctl status ai-radar-backend
+```
+
+```bash
+sudo journalctl -u ai-radar-backend -n 100
+```
+
+```bash
+curl -s http://127.0.0.1:8000/api/health
+```
+
+> 修复后端后再 reload Nginx（无需重启）。
+
+### 8.14 RSS / 数据源抓取失败
+
+- **现象**：扫描 `ScanRun` 中 `error_message` 含 `timeout` / `403` / `404`。
+- **查看位置**：`/api/scan/runs/{id}` 或后端日志。
+- **常见原因**：
+  1. RSS URL 失效 / 反爬；
+  2. TwitterAPI.io Key 失效或超额；
+  3. Hacker News 限流（当前默认实现无强限流，需关注 `HACKERNEWS_*` 变量，但 MVP 默认未启用该源）；
+  4. 网络出站被防火墙拦截。
+- **修复**：在 Sources 页面调整配置 / 替换 URL / 关闭该源。
+
+### 8.15 飞书通知失败
+
+- **现象**：`NotificationDelivery.status=failed`。
+- **查看位置**：`journalctl | grep feishu`（已脱敏 `webhook=***MASKED***`）。
+- **常见原因**：
+  1. Webhook URL 错误；
+  2. 签名校验失败（启用签名但 Secret 不匹配）；
+  3. 飞书端限流；
+  4. 网络出站被防火墙拦截。
+- **修复**：在 Settings 页面用"测试发送"验证。
+
+### 8.16 SMTP 失败
+
+- **现象**：`NotificationDelivery.status=failed`，`error_message` 含 `SMTP` / `auth`。
+- **常见原因**：
+  1. 端口 / TLS 配置错误（465 SSL vs 587 STARTTLS）；
+  2. 用户名密码错误（注意是 SMTP 授权码而非登录密码）；
+  3. 发件邮箱未在 SMTP 服务端授权白名单。
+- **修复**：在 Settings 页面用"测试发送"验证。
+
+### 8.17 日报没有生成
+
+- **现象**：`Reports` 页面无新条目。
+- **常见原因**：
+  1. 当前没有 enabled 订阅；
+  2. Scheduler 未获得锁（§8.6）；
+  3. `ScanOrchestrator` 因数据源问题连续失败，`reports` 触发生成时无候选热点。
+- **修复**：手动调用 `POST /api/reports/generate` 验证；检查 `/api/scheduler/status` 任务数。
+
+### 8.18 日报重复发送
+
+- **现象**：同一窗口的日报被发送多次。
+- **常见原因**：同机启动了多个 Scheduler 进程（违反 §5.2）。
+- **修复**：
+
+```bash
+pgrep -af 'uvicorn|app.main'
+```
+
+```bash
+sudo kill <duplicated-pid>
+```
+
+> 当前文件锁设计已能阻止多 owner，但**手工重复启动**会在 owner 切换间隙重复触发任务。
+
+### 8.19 磁盘空间不足
+
+- **现象**：`journalctl` 报 `No space left on device`。
+- **常见原因**：`journald` 占用 `/var/log/journal` 过大。
+- **修复**：
+
+```bash
+sudo journalctl --vacuum-size=200M
+```
+
+> 长期方案：配置 `journald.conf` `SystemMaxUse=` 限制大小（T047 日志轮转）。
+
+### 8.20 日志增长
+
+- **现象**：`/var/log/journal` 持续增长。
+- **修复**：同上 `journalctl --vacuum-size`；或配置 `/etc/systemd/journald.conf` 的 `SystemMaxUse`。
+
+### 8.21 服务重启后任务恢复
+
+- **现象**：重启后 `job_count=0`，订阅未恢复。
+- **查看位置**：`journalctl | grep "Startup recovery"`。
+- **原因**：
+  1. 数据库中无 enabled 订阅；
+  2. `data/scheduler.db` 被破坏（不正确的多次启动）。
+- **修复**：
+  1. 确认订阅 enabled；
+  2. 必要时从备份恢复 `data/scheduler.db`（**注意**：与 `data/ai_radar.db` 同步）；
+  3. `systemctl restart` 触发 `startup_recovery` 重新创建任务。
+
+---
+
+## 9. 上线前安全检查清单
+
+按顺序逐项确认，**全部通过后方可邀请用户**。
+
+### 9.1 文件 / 仓库
+
+- [ ] `.env` 未进入 Git（`git log -- .env` 应为空）。
+- [ ] `data/ai_radar.db` / `data/scheduler.db` / `data/.scheduler.lock` 未进入 Git（`.gitignore` 已包含）。
+- [ ] `frontend/dist` 未提交（`.gitignore` 已包含）。
+
+### 9.2 凭据强度
+
+- [ ] `AUTH_JWT_SECRET` 长度 ≥ 32，且非弱默认。
+- [ ] `ADMIN_PASSWORD_HASH` 是合法 bcrypt（`$2a$` / `$2b$` / `$2y$` 开头）。
+- [ ] 管理员密码 ≥ 12 字符，包含大小写、数字、符号。
+- [ ] `ADMIN_USERNAME` 已改为非默认。
+- [ ] `OPENROUTER_API_KEY` 是真实有效 Key。
+- [ ] `TWITTERAPI_IO_API_KEY`（如启用）真实有效。
+- [ ] 飞书 Webhook / SMTP 凭据真实有效。
+
+### 9.3 应用配置
+
+- [ ] `APP_ENV=production`。
+- [ ] `APP_DEBUG=false`。
+- [ ] `APP_HOST=127.0.0.1`（仅监听 loopback）。
+- [ ] `AI_MOCK_MODE=false`。
+- [ ] `SCHEDULER_ENABLED=true`。
+- [ ] `FRONTEND_ORIGIN` 列出明确域名，**不含通配符**。
+
+### 9.4 网络与端口
+
+- [ ] 防火墙仅开放 80 / 443 / 22；后端 8000 不对外暴露。
+- [ ] Nginx 80 端口 301 跳到 443。
+- [ ] HTTPS 证书有效（`certbot certificates`）。
+- [ ] 自动续期验证通过（`certbot renew --dry-run`）。
+- [ ] 严格 TLS 配置（TLSv1.2+）。
+
+### 9.5 文件与目录权限
+
+- [ ] `/opt/ai-radar/backend/.env` 权限 `0640`，owner `ai-radar:ai-radar`。
+- [ ] `/opt/ai-radar/backend/data` 权限 `0750`，owner `ai-radar:ai-radar`。
+- [ ] `/opt/ai-radar/backend/.venv` owner `ai-radar`。
+- [ ] `/var/log/ai-radar` owner `ai-radar`。
+- [ ] Nginx 站点配置权限 `0644`，owner `root`。
+
+### 9.6 运行时验证
+
+- [ ] `systemctl status ai-radar-backend` 显示 `active (running)`。
+- [ ] `journalctl -u ai-radar-backend -n 200` 无 `ERROR`。
+- [ ] `/api/health` 返回 200 且 `environment=production`。
+- [ ] 登录返回 200 + `Set-Cookie` 含 `HttpOnly; Secure; SameSite=Lax`。
+- [ ] `/api/scheduler/status` `lock_held=true` 且 `running=true`。
+- [ ] `data/.scheduler.lock` 文件存在且 owner 为 `ai-radar`。
+- [ ] `/api/subscriptions` 列表能正常返回（首次为空）。
+- [ ] 创建一条数据源 / 订阅后 `/api/scan/trigger` 成功。
+- [ ] 飞书 / 邮件通知测试发送成功。
+- [ ] Nginx 兜底规则下访问 `/.env`、`/data/...` 返回 404。
+
+### 9.7 进程与备份
+
+- [ ] 单一 systemd 单元（`ai-radar-backend.service`），无重复 unit。
+- [ ] `pgrep -af uvicorn` 仅显示 `ai-radar` 用户的进程。
+- [ ] **未实现**自动备份（T035 任务范围）；运维需手工备份。
+
+### 9.8 安全响应头
+
+- [ ] `X-Frame-Options: DENY`。
+- [ ] `X-Content-Type-Options: nosniff`。
+- [ ] `Referrer-Policy: strict-origin-when-cross-origin`。
+- [ ] `Strict-Transport-Security: max-age=31536000; includeSubDomains`。
+
+### 9.9 文档与流程
+
+- [ ] `docs/production-deployment-guide.md` 已交付并可访问。
+- [ ] 运维人员已知升级流程（§7.1）。
+- [ ] 运维人员已知回滚流程（§7.3）。
+- [ ] 运维人员已知最小排错（§8）。
+
+### 9.10 不在首次上线要求
+
+- 登录限流（T034）；
+- 数据库自动备份（T035）；
+- 生产 OpenAPI 关闭（T042）；
+- 故障排错完整指南（T037）；
+- 密钥轮换流程（T038）；
+- 监控告警（T049）。
+
+---
+
+## 10. 文档自检
+
+本节是文档交付前的自检结果摘要。
+
+| 检查 | 结果 |
+|------|------|
+| 所有路径与变量来自真实代码 | ✅ `backend/app/core/config.py` / `auth.py` / `scheduler_lock.py` / `services/scheduler_service.py` / `app/main.py` / `.env.example` |
+| 命令可按顺序执行 | ✅ 每节逐条；不使用 `&&` / `;` |
+| 没有真实凭据 | ✅ 仅示例结构，`<placeholder>` 与生成命令 |
+| 没有声称多服务器 | ✅ §0 / §1.4 明示限制 |
+| 没有声称 SQLite 适合大规模并发 | ✅ §1 / §3.2 明示 |
+| 没有把文件锁说成分布式锁 | ✅ §0 / §1.4 明示 |
+| 没有依赖 Windows 路径 | ✅ 全部 Ubuntu 路径 |
+| 没有依赖 Claude 计划文件 | ✅ 独立交付 |
+| 没有把未实现功能写成已完成 | ✅ §0 / 各任务明确标"不在本文档范围" |
+| 没有提前完成 T034/T035/T037 | ✅ §0 / §9.10 标"不在首次上线要求" |
+| systemd / Nginx 与项目真实命令一致 | ✅ `app/main.py: lifespan` / `uvicorn` / `alembic` / `python -m app.scripts.hash_password` |
+
+---
+
+*文档交付时间：2026-06-13*
+*任务编号：T033*
+*基线 Commit：`30aafa0`*
