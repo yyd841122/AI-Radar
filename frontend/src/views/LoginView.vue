@@ -45,11 +45,21 @@
           role="alert"
         />
 
+        <n-alert
+          v-if="isRateLimited"
+          type="warning"
+          show-icon
+          :title="rateLimitHint"
+          class="login-error"
+          role="status"
+        />
+
         <n-button
           type="primary"
           size="large"
           block
           :loading="isSubmitting"
+          :disabled="isRateLimited"
           @click="onSubmit"
         >
           登录
@@ -62,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   NForm,
@@ -76,6 +86,7 @@ import {
 } from 'naive-ui'
 
 import { useAuthStore, consumeLoginRedirect } from '@/stores/auth'
+import { AuthApiError } from '@/api/auth'
 
 const router = useRouter()
 const route = useRoute()
@@ -90,6 +101,18 @@ const form = ref({
 
 const isSubmitting = ref(false)
 const errorMessage = ref<string>('')
+const rateLimitRetryAfter = ref<number | null>(null)
+let _rateLimitTimer: ReturnType<typeof setInterval> | null = null
+
+const isRateLimited = computed<boolean>(() => rateLimitRetryAfter.value !== null)
+
+const rateLimitHint = computed<string>(() => {
+  const seconds = rateLimitRetryAfter.value
+  if (seconds === null) return ''
+  if (seconds < 60) return `尝试次数过多，请在 ${seconds} 秒后重试`
+  const minutes = Math.ceil(seconds / 60)
+  return `尝试次数过多，请在 ${minutes} 分钟后重试`
+})
 
 const rules: FormRules = {
   username: [
@@ -107,6 +130,33 @@ const redirectedFromQuery = computed<string | null>(() => {
   return null
 })
 
+function _stopRateLimitTimer(): void {
+  if (_rateLimitTimer !== null) {
+    clearInterval(_rateLimitTimer)
+    _rateLimitTimer = null
+  }
+}
+
+function _startRateLimitTimer(startSeconds: number): void {
+  _stopRateLimitTimer()
+  let remaining = Math.max(0, Math.floor(startSeconds))
+  // 边界：服务端返回 0 或缺失时，使用安全默认
+  if (remaining === 0) {
+    rateLimitRetryAfter.value = null
+    return
+  }
+  rateLimitRetryAfter.value = remaining
+  _rateLimitTimer = setInterval(() => {
+    remaining -= 1
+    if (remaining <= 0) {
+      _stopRateLimitTimer()
+      rateLimitRetryAfter.value = null
+      return
+    }
+    rateLimitRetryAfter.value = remaining
+  }, 1000)
+}
+
 onMounted(() => {
   // 如果 store 已经知道用户已登录，直接跳走
   if (authStore.isAuthenticated) {
@@ -114,9 +164,16 @@ onMounted(() => {
   }
 })
 
+onUnmounted(() => {
+  _stopRateLimitTimer()
+})
+
 async function onSubmit(): Promise<void> {
   if (isSubmitting.value) return
+  if (isRateLimited.value) return // 不在限流期间重试
   errorMessage.value = ''
+  _stopRateLimitTimer()
+  rateLimitRetryAfter.value = null
   authStore.clearError()
 
   try {
@@ -135,9 +192,18 @@ async function onSubmit(): Promise<void> {
       message.success('登录成功')
       _navigateAfterLogin()
     } else {
+      // 非 429 失败：使用 store 收敛的安全文案（不暴露服务端原始 message）
       errorMessage.value = authStore.lastError || '登录失败'
     }
   } catch (err) {
+    // 429：被 store.login 透传，显示等待时间；不无限重试；不清空用户名
+    if (err instanceof AuthApiError && err.status === 429) {
+      const seconds = err.retryAfter ?? 600
+      _startRateLimitTimer(seconds)
+      errorMessage.value = ''
+      // 不清空 password：由用户权衡体验
+      return
+    }
     errorMessage.value = err instanceof Error ? err.message : '登录失败'
   } finally {
     isSubmitting.value = false

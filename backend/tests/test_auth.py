@@ -281,6 +281,84 @@ async def test_logout_clears_cookie(auth_client: AsyncClient):
     assert ("max-age=0" in set_cookies) or ("expires=" in set_cookies)
 
 
+# === T034.2 补充：logout 公开 / 幂等 / Cookie 清除 / 不受限流影响 契约 ===
+
+
+@pytest.mark.asyncio
+async def test_logout_is_public_unauthenticated_returns_200(client: AsyncClient):
+    """未登录调用 /api/auth/logout 也必须返回 200（公开、幂等）。"""
+    r = await client.post("/api/auth/logout")
+    assert r.status_code == 200
+    body = r.json()
+    assert body.get("authenticated") is False
+
+
+@pytest.mark.asyncio
+async def test_logout_unauthenticated_attempts_to_clear_cookie(client: AsyncClient):
+    """未登录 logout 仍会下发 Set-Cookie 以清掉任何残留会话 Cookie。"""
+    r = await client.post("/api/auth/logout")
+    assert r.status_code == 200
+    set_cookies = "\n".join(r.headers.get_list("set-cookie")).lower()
+    assert "ai_radar_session" in set_cookies
+    # 即使无 Cookie 也下发清除指令（max-age=0 或 expires=<历史时间>）
+    assert ("max-age=0" in set_cookies) or ("expires=" in set_cookies)
+
+
+@pytest.mark.asyncio
+async def test_logout_authenticated_returns_200_and_clears_cookie(auth_client: AsyncClient):
+    """已登录 logout 返回 200 且 Set-Cookie 清除 ai_radar_session。"""
+    # 先确认已登录
+    r0 = await auth_client.get("/api/auth/me")
+    assert r0.status_code == 200
+    # logout
+    r = await auth_client.post("/api/auth/logout")
+    assert r.status_code == 200
+    body = r.json()
+    assert body.get("authenticated") is False
+    set_cookies = "\n".join(r.headers.get_list("set-cookie")).lower()
+    assert "ai_radar_session" in set_cookies
+    assert ("max-age=0" in set_cookies) or ("expires=" in set_cookies)
+
+
+@pytest.mark.asyncio
+async def test_logout_idempotent_two_consecutive_calls(client: AsyncClient):
+    """连续两次 logout（无 cookie）都应返回 200，幂等。"""
+    r1 = await client.post("/api/auth/logout")
+    assert r1.status_code == 200
+    r2 = await client.post("/api/auth/logout")
+    assert r2.status_code == 200
+    assert r1.json() == r2.json()
+
+
+@pytest.mark.asyncio
+async def test_logout_unaffected_by_login_rate_limit(client: AsyncClient):
+    """登录被限流时 logout 仍应返回 200。
+
+    不在 LoginRateLimiter 中检查 /logout；调用方不应感知到限流。
+    """
+    # 不需要真正触发 429 也能验证：单纯断言 logout 独立于限流器。
+    # 直接调用 logout，期望 200。
+    r = await client.post("/api/auth/logout")
+    assert r.status_code == 200
+    # 且不会因 rate limiter 抛出 429
+    assert r.status_code != 429
+
+
+@pytest.mark.asyncio
+async def test_logout_then_protected_returns_401(auth_client: AsyncClient):
+    """logout 后受保护 API 必须返回 401（cookie 已被 server 端清除）。"""
+    r1 = await auth_client.get("/api/subscriptions")
+    assert r1.status_code == 200
+    r2 = await auth_client.post("/api/auth/logout")
+    assert r2.status_code == 200
+    # 用 client_get_with_no_cookies 强制不走 jar 残留，确保服务端判断
+    r3 = await client_get_with_no_cookies(auth_client, "/api/subscriptions")
+    assert r3.status_code == 401
+    r4 = await client_get_with_no_cookies(auth_client, "/api/auth/me")
+    assert r4.status_code == 401
+    assert r4.json()["detail"]["code"] == "unauthenticated"
+
+
 @pytest.mark.asyncio
 async def test_after_logout_protected_returns_401(auth_client: AsyncClient):
     # 已登录

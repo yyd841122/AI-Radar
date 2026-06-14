@@ -89,6 +89,25 @@ class Settings(BaseSettings):
     # 多进程部署时所有 worker 必须共享同一文件系统（不支持 NFS）。
     SCHEDULER_LOCK_PATH: str = "./data/.scheduler.lock"
 
+    # === 登录端点速率限制（v0.1） ===
+    # 总开关。生产必须 True；测试可显式 False 旁路限流。
+    AUTH_LOGIN_RATE_LIMIT_ENABLED: bool = True
+    # 滑动窗口长度（秒）。
+    AUTH_LOGIN_WINDOW_SECONDS: int = 300
+    # 单 IP 在窗口内允许的失败次数；超过后触发 429。
+    AUTH_LOGIN_MAX_FAILURES_PER_IP: int = 10
+    # 单用户名（哈希后）在窗口内允许的失败次数；超过后触发 429。
+    AUTH_LOGIN_MAX_FAILURES_PER_USERNAME: int = 10
+    # 触发封禁后的阻断时长（秒）。
+    AUTH_LOGIN_BLOCK_SECONDS: int = 600
+    # 成功登录后是否立即重置对应用户名失败计数（推荐 True）。
+    AUTH_LOGIN_RESET_USERNAME_ON_SUCCESS: bool = True
+    # 进程内 LRU 缓存容量（条目数），用于快速命中已封禁的键，避免高频 SQLite 查询。
+    AUTH_LOGIN_CACHE_SIZE: int = 1024
+    # 可信代理 IP 列表（逗号分隔），仅当请求直接来自这些 IP 时
+    # 才允许读取 X-Forwarded-For / X-Real-IP 头。生产应填 Nginx 反代 127.0.0.1。
+    AUTH_TRUSTED_PROXY_IPS: str = ""
+
 
 _settings: Settings | None = None
 

@@ -1,9 +1,9 @@
 # AI Hot Radar — 生产部署与运行指南
 
-> **任务编号**：T033
-> **基线 Commit**：`30aafa0 fix(scheduler): enforce single-instance execution`
+> **任务编号**：T034
+> **基线 Commit**：`107c549 docs: add production deployment and operations guide`
 > **适用范围**：v0.1（单管理员 + 单服务器 MVP）
-> **本文档不实现**：数据库备份脚本（T035）、登录限流（T034）、OpenAPI 生产关闭（T042）、故障排错完整指南（T037）
+> **本文档已实现**：登录限流（T034）；**不实现**：数据库备份脚本（T035）、OpenAPI 生产关闭（T042）、故障排错完整指南（T037）
 
 ---
 
@@ -154,18 +154,29 @@
 > - **多 worker 下仅第一个抢到锁的 worker 运行 Scheduler**；其他 worker 仅作 API 进程；
 > - **同一服务器上禁止再启动第二个独立的 Scheduler 进程**（例如手动 `python -m app.main`）。
 
-### 3.6 抓取与数据源
+### 3.6 登录端点速率限制（v0.1）
 
 | 变量 | 必填 | 开发默认 | 生产建议 | 敏感 | 错误配置后果 |
 |------|------|----------|----------|------|---------------|
-| `TWITTERAPI_IO_API_KEY` | 否 | 空 | 真实 API Key | **是** | 抓取调用返回 401/403 |
-| `TWITTERAPI_IO_BASE_URL` | 否 | `https://api.twitterapi.io` | 保持默认 | 否 | 错误 URL 抓取失败 |
-| `TWITTERAPI_IO_TIMEOUT_SECONDS` | 否 | `20` | `20` | 否 | 网络慢时抓取失败 |
-| `TWITTERAPI_IO_MAX_QUERIES` | 否 | `5` | `5` | 否 | 影响 API 配额 |
-| `TWITTERAPI_IO_MAX_REQUESTS_PER_SCAN` | 否 | `10` | `10` | 否 | 影响 API 配额 |
-| `TWITTERAPI_IO_MAX_ITEMS` | 否 | `50` | `50` | 否 | 影响入库量 |
+| `AUTH_LOGIN_RATE_LIMIT_ENABLED` | 否 | `true` | **`true`** | 否 | 关闭后登录无任何限制 |
+| `AUTH_LOGIN_WINDOW_SECONDS` | 否 | `300` | `300` | 否 | 过短影响正常误输；过长降低防护效果 |
+| `AUTH_LOGIN_MAX_FAILURES_PER_IP` | 否 | `10` | `10` | 否 | 单 IP 超过后该 IP 收到 429 |
+| `AUTH_LOGIN_MAX_FAILURES_PER_USERNAME` | 否 | `10` | `10` | 否 | 超过后提交的用户名收到 429 |
+| `AUTH_LOGIN_BLOCK_SECONDS` | 否 | `600` | `600` | 否 | 封禁时长，到期自动解除 |
+| `AUTH_LOGIN_RESET_USERNAME_ON_SUCCESS` | 否 | `true` | **`true`** | 否 | 关闭后成功登录不清理失败计数 |
+| `AUTH_LOGIN_CACHE_SIZE` | 否 | `1024` | `1024` | 否 | 进程内 LRU 缓存容量；0 禁用缓存 |
+| `AUTH_TRUSTED_PROXY_IPS` | 否 | 空 | `127.0.0.1`（Nginx 反代时） | 否 | 仅当请求直接来自这些 IP 时才读取 XFF/X-Real-IP；留空表示不信任任何代理 |
 
-> 当前 MVP 数据源在运行时由管理员在 `Sources` 页面配置；本表中的常量是默认 / 全局行为。**具体数据源 API Key 优先从数据库 `data_sources.config` 读取**（加密 AES-256）。
+> **设计原则**：
+> - **两个维度**：IP + 用户名（哈希后存储，原始值不入库）；
+> - **不可逆哈希**：IP 与用户名均以 SHA-256 + 服务端 salt 哈希后写入数据库，不泄露原始值；
+> - **统一响应**：429 返回 `too_many_login_attempts`，不区分 IP/用户名维度，不暴露管理员用户名；
+> - **Fail-open**：数据库错误视为"放行"，避免限流子系统异常阻断合法登录；
+> - **bcrypt 短路**：封禁期间根本不执行 bcrypt 校验，避免高并发撞库消耗 CPU；
+> - **多 worker 共享**：通过 SQLite（业务 DB）持久化，所有 worker 共享同一计数；
+> - **成功不清 IP**：正确用户登录后清除用户名维度的失败记录，但保留 IP 维度的失败记录（共享 IP 可能是 NAT，攻击者仍在尝试）。
+
+### 3.7 抓取与数据源
 
 ### 3.7 AI（OpenRouter）
 
@@ -588,11 +599,11 @@ server {
         proxy_pass http://127.0.0.1:8000;
         # Cookie 转发：避免把 Cookie 路径改写
         proxy_cookie_path / /;
-        # 限流：登录端点限制频率（额外加固，T034 之前提供一层保护）
+        # Nginx 层限流（纵深防御，不是应用层限流的替代）
         limit_req_zone $binary_remote_addr zone=login:10m rate=5r/m;
     }
 
-    # 登录端点专属限流
+    # 登录端点专属限流（Nginx 层 + 应用层双重保护）
     location = /api/auth/login {
         limit_req zone=login burst=10 nodelay;
         proxy_pass http://127.0.0.1:8000;
@@ -1216,7 +1227,30 @@ sudo systemctl restart ai-radar-backend
   - 确认 Nginx 80 端口 301 跳到 443；
   - 确认 `APP_ENV=production` 触发 `cookie_settings.secure=True`（`app/core/auth.py: cookie_settings`）。
 
-### 8.5 CORS 拒绝（分域部署）
+### 8.5 登录限流 429 错误
+
+- **现象**：`POST /api/auth/login` 返回 HTTP 429，`{"detail":{"code":"too_many_login_attempts",...}}`。
+- **查看位置**：`journalctl | grep -i 'login.*rate\|rate.*limit\|login_attempt'`。
+- **常见原因**：
+  1. **正常触发**：单 IP 或用户名在 5 分钟内错误密码 ≥ 10 次（默认值）；
+  2. **误封禁**：正确管理员在多设备 / 多浏览器上输错密码超过阈值；
+  3. **NAT 共享 IP**：同一 IP 下有其他用户也在尝试登录；
+  4. **攻击行为**：有人在持续撞库。
+- **修复**：
+  1. 等待 `Retry-After` 秒后重试（默认 600 秒 / 10 分钟）；
+  2. 如需立即解除封禁（测试环境），停止后端，删除 `backend/data/ai_radar.db` 中 `login_attempts` 表记录后重启；
+  3. 如使用 Nginx 层 `limit_req`，可通过 `nginx -s reload` 清除 Nginx 计数（但应用层限流仍可能阻断）；
+  4. 调整阈值（开发 / 测试环境）：`.env` 中设置 `AUTH_LOGIN_MAX_FAILURES_PER_IP=100`，`AUTH_LOGIN_BLOCK_SECONDS=60`。
+- **日志示例**（已脱敏）：
+  ```
+  login_failed ip_hash=a1b2c3d4e5f6 user_hash=7f8e9d0c1b2a
+  ```
+  其中 `ip_hash` / `user_hash` 为 SHA-256 前 12 位，不可逆。
+- **注意**：`AUTH_TRUSTED_PROXY_IPS` 必须正确配置；否则应用只读取直连 IP，Nginx 转发的真实客户端 IP 不会被计入限流。
+
+> **429 响应不区分维度**：不暴露是 IP 被封还是用户名被封，也不暴露管理员用户名是否存在。
+
+### 8.6 CORS 拒绝（分域部署）
 
 - **现象**：浏览器控制台 `No 'Access-Control-Allow-Origin' header`。
 - **修复**：
@@ -1532,7 +1566,7 @@ sudo journalctl --vacuum-size=200M
 
 ### 9.10 不在首次上线要求
 
-- 登录限流（T034）；
+- ~~登录限流（T034）~~ ✅ 已完成（应用层 SQLite 持久化 + 进程内 LRU）；
 - 数据库自动备份（T035）；
 - 生产 OpenAPI 关闭（T042）；
 - 故障排错完整指南（T037）；
@@ -1556,11 +1590,11 @@ sudo journalctl --vacuum-size=200M
 | 没有依赖 Windows 路径 | ✅ 全部 Ubuntu 路径 |
 | 没有依赖 Claude 计划文件 | ✅ 独立交付 |
 | 没有把未实现功能写成已完成 | ✅ §0 / 各任务明确标"不在本文档范围" |
-| 没有提前完成 T034/T035/T037 | ✅ §0 / §9.10 标"不在首次上线要求" |
+| 没有提前完成 T034/T035/T037 | ✅ §0 / §9.10 标"不在首次上线要求"；T034 已完成 |
 | systemd / Nginx 与项目真实命令一致 | ✅ `app/main.py: lifespan` / `uvicorn` / `alembic` / `python -m app.scripts.hash_password` |
 
 ---
 
-*文档交付时间：2026-06-13*
-*任务编号：T033*
-*基线 Commit：`30aafa0`*
+*文档交付时间：2026-06-13（更新：2026-06-14 T034 限流完成）*
+*任务编号：T034*
+*基线 Commit：`107c549`*

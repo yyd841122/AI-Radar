@@ -32,6 +32,8 @@ class SensitiveDataFilter(logging.Filter):
     - 完整 API Key
     - Authorization Header
     - 完整 Webhook URL
+    - 明文密码 / Token / Cookie
+    - 原始用户名 / 原始 IP（限流日志仅记录不可逆哈希）
     """
 
     SENSITIVE_PATTERNS = (

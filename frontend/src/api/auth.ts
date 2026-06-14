@@ -28,19 +28,30 @@ export interface MeResponse {
 export class AuthApiError extends Error {
   readonly status: number
   readonly code: string
+  /** 后端 Retry-After 头（秒）。仅 429 时由后端提供。 */
+  readonly retryAfter: number | null
 
-  constructor(message: string, status: number, code = 'auth_failed') {
+  constructor(message: string, status: number, code = 'auth_failed', retryAfter: number | null = null) {
     super(message)
     this.name = 'AuthApiError'
     this.status = status
     this.code = code
+    this.retryAfter = retryAfter
   }
+}
+
+function _parseRetryAfter(value: string | null): number | null {
+  if (!value) return null
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < 0) return null
+  return Math.max(0, Math.floor(n))
 }
 
 async function buildAuthError(response: Response): Promise<AuthApiError> {
   const status = response.status
   let message = '请求失败，请稍后重试'
   let code = 'auth_failed'
+  const retryAfter = _parseRetryAfter(response.headers.get('retry-after'))
 
   try {
     const body: unknown = await response.json()
@@ -68,7 +79,12 @@ async function buildAuthError(response: Response): Promise<AuthApiError> {
     message = '用户名或密码错误'
     code = 'invalid_credentials'
   }
-  return new AuthApiError(message, status, code)
+  // 429 统一文案（不区分 IP / 用户名维度，不暴露原因）
+  if (status === 429) {
+    message = '尝试次数过多，请稍后再试'
+    code = 'too_many_login_attempts'
+  }
+  return new AuthApiError(message, status, code, retryAfter)
 }
 
 export async function login(payload: LoginRequest): Promise<LoginResponse> {

@@ -96,6 +96,11 @@ export const useAuthStore = defineStore('auth', () => {
     } catch (err) {
       username.value = null
       status.value = 'unauthenticated'
+      // 429：必须重抛，让调用方（LoginView）能启动倒计时 UI
+      if (err instanceof AuthApiError && err.status === 429) {
+        lastError.value = err.message
+        throw err
+      }
       if (err instanceof AuthApiError) {
         lastError.value = err.message
       } else if (err instanceof Error) {

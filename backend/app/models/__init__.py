@@ -26,6 +26,7 @@ from app.models.enums import (  # noqa: F401
 )
 from app.models.hotspot_event import HotspotEvent  # noqa: F401
 from app.models.hotspot_source import HotspotSource  # noqa: F401
+from app.models.login_attempt import LoginAttempt  # noqa: F401
 from app.models.match import SubscriptionMatch  # noqa: F401
 from app.models.notification import NotificationDelivery, NotificationRule  # noqa: F401
 from app.models.raw_content import RawContent  # noqa: F401

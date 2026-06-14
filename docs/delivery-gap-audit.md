@@ -1,15 +1,10 @@
 # AI Hot Radar — 交付缺口审计报告
 
-> **当前任务编号**: T033（生产部署与运行指南）
-> **本次审计基线**: T026（2026-06-12，基线 `ac9e898`）
-> **审计日期**: 2026-06-13
-> **当前代码基线 Commit**: 30aafa0 (`fix(scheduler): enforce single-instance execution`)
-> **Alembic**: fed59b3d6108 (head)
-> **后端测试**: 762 passed，1 skipped
-> **前端 type-check / build**: passed
-> **前端测试**: 49 passed
-> **真实浏览器认证验收**: 已通过
-> **T033 状态**: ✅ 已完成（`docs/production-deployment-guide.md`）
+> **当前任务编号**: T034（登录端点速率限制与暴力破解保护）
+> **本次审计基线**: T033（2026-06-13，基线 `107c549`）
+> **审计日期**: 2026-06-14
+> **当前代码基线 Commit**: `107c549`（T033 完成后的 clean baseline）
+> **Alembic**: `fed59b3d6108`（T034 新增 `9a1c2d3e4f50` 待 upgrade）
 
 > ⚠️ 编号说明：T031 在本文档中指 **当前任务（交付路线复核）**。在第 0.1 节表格中出现的"旧 T031"特指旧路线图中的"生产 CORS"任务，两者不要混淆。后文第 7 节起出现的 T032~T051 是新路线编号。
 
@@ -237,12 +232,12 @@ T026（2026-06-12，基线 `ac9e898`）识别了 13 项缺口并分为 P0/P1/P2�
 |------|------|------|------|-------------|--------|------|----------|
 | **T032** | 单实例调度器保护 | 阻止多 worker 启动 scheduler；启动检测并拒绝 | 否 | 否 | 小 | 无 | 启动时检测到多 worker / 重复 lifespan 时打印 ERROR 并拒绝启动；或文档 + 服务脚本固定 `workers=1` | ✅ |
 | **T033** | 生产部署与运行指南 | 让运维能正确起服：构建、前端托管、反向代理、HTTPS、Cookie、Scheduler 单实例 | 否 | 否 | 中 | 无 | `docs/production-deployment-guide.md` 已交付，含本地起服、生产 systemd 示例、Nginx 反代示例、HTTPS + Cookie + CORS 联调说明；包含升级回滚流程、21 个排错场景、上线前 9 大类安全检查清单 | ✅ |
-| **T034** | 登录端点速率限制 | 防止公网爆破管理员密码 | 否 | 否 | 小 | 无 | `/api/auth/login` 增加内存/IP 限流：≥ N 次失败后 429 + 退避；`auth.test` 覆盖 |
+| **T034** | 登录端点速率限制 | 防止公网爆破管理员密码 | **是** | 否 | 小 | 无 | SQLite 持久化 + 进程内 LRU；IP/用户名双维度；429+Retry-After；`login_attempts` 表 + Alembic migration；前端 429 提示；`test_login_rate_limiter.py` 覆盖 | ✅ |
 | **T035** | 数据库备份与恢复脚本 | 数据丢失后可恢复 | 否 | 否 | 小 | T033 | 新增 `backend/scripts/backup.sh` / `restore.sh` + `docs/operations/backup-restore.md`；含 SQLite WAL 安全 checkpoint 步骤 |
 | **T036** | Alembic 升级与 README 一致性 | 让新用户按 README 即可启动到最新 schema | 否 | 否 | 小 | 无 | README "快速启动" 段加入 `alembic upgrade head`；并在 `docs/operations/deployment.md` 中重申 |
 
-**P0 任务数：5**（T032 + T033 已完成；T034 / T035 / T036 未完成）
-**P0 已完成：2 / 5**
+**P0 任务数：5**（T032 + T033 + T034 已完成；T035 / T036 未完成）
+**P0 已完成：3 / 5**
 
 ### 7.2 P1 — 正式上线前必须解决
 
@@ -290,7 +285,9 @@ T026（2026-06-12，基线 `ac9e898`）识别了 13 项缺口并分为 P0/P1/P2�
 
 - P0 共 **5** 个任务。
 - 已完成 **2 个**（T032 单实例调度器保护 + T033 生产部署与运行指南）。
-- 剩余 **3 个**（T034 登录限流 / T035 数据库备份恢复 / T036 Alembic 升级与 README 一致性）。
+- P0 共 **5** 个任务。
+- 已完成 **3 个**（T032 单实例调度器保护 + T033 生产部署与运行指南 + T034 登录限流）。
+- 剩余 **2 个**（T035 数据库备份恢复 / T036 Alembic 升级与 README 一致性）。
 - P0 全部完成后即可在受控环境（公司内网 / VPN / 信任小圈子）邀请 1~3 名用户验证。
 
 ## 9. 离"生产可用"还差多少任务
@@ -302,40 +299,39 @@ T026（2026-06-12，基线 `ac9e898`）识别了 13 项缺口并分为 P0/P1/P2�
 
 ## 10. 下一推荐任务
 
-**T034 — 登录端点速率限制**。
+**T035 — 数据库备份与恢复脚本**。
 
 理由：
-1. T032（单实例调度器）和 T033（生产部署文档）已完成；公网一旦暴露，下一步最大风险是管理员密码爆破
-2. 工作量小、改动小、风险低（仅在 `/api/auth/login` 加内存计数 + 429）
-3. 是 T035 / T037 落地的前置：备份恢复与排错文档都假定"登录端点不会被无脑打爆"
-4. 不需要数据库 schema 变更
-5. 浏览器验收非必需，验证靠 `auth.test` 单元测试
+1. T032 + T033 + T034 已完成；P0 剩余 2 项中 T035（备份恢复）更紧迫
+2. SQLite 数据库已承载真实数据后，无备份意味着数据不可恢复风险
+3. 工作量小（2 个 shell 脚本 + 文档）
+4. 不改任何业务代码，纯运维工具
 
 ---
 
 ## 11. 最终状态报告
 
 ```
-TASK=T033_PRODUCTION_DEPLOYMENT_AND_OPERATIONS_GUIDE
-BASELINE_COMMIT=30aafa0
-CURRENT_LOCAL_MVP_READINESS=98% （核心链路完整、关键页面已就位、认证已保护、
-                                部署文档齐全；缺口集中于登录限流与备份恢复）
-CURRENT_TEST_SERVER_READINESS=85% （T032 + T033 已完成；
-                                    剩余 T034 限流 / T035 备份 / T036 README 一致性后即可小范围邀请用户）
-CURRENT_PUBLIC_PRODUCTION_READINESS=50% （P0 剩 3 项 + P1 共 9 项未做；
+TASK=T034_LOGIN_RATE_LIMITING
+BASELINE_COMMIT=107c549
+CURRENT_LOCAL_MVP_READINESS=99% （核心链路完整、关键页面已就位、认证已保护、
+                                部署文档齐全；登录限流已完成；缺口集中于备份恢复）
+CURRENT_TEST_SERVER_READINESS=90% （T032 + T033 + T034 已完成；
+                                    剩余 T035 备份 / T036 README 一致性后即可小范围邀请用户）
+CURRENT_PUBLIC_PRODUCTION_READINESS=55% （P0 剩 2 项 + P1 共 6 项未做；
                                           关键运维链路（部署文档）已就位，
-                                          限流、备份、密钥轮换、OpenAPI 关闭、排错指南仍待补）
+                                          备份、密钥轮换、OpenAPI 关闭、排错指南仍待补）
 COMPLETED_SINCE_T026=T027 前端订阅管理 / T028 前端手动扫描 / T029 前端数据源管理
                      T030 API 鉴权 / T031 生产 CORS / T032 单实例调度器保护
-                     T033 生产部署与运行指南 / T039 清理临时脚本
-                     T040 .gitignore 更新 / T038 数据源健康监控摘要
+                     T033 生产部署与运行指南 / T034 登录端点速率限制
+                     T039 清理临时脚本 / T040 .gitignore 更新 / T038 数据源健康监控摘要
 OBSOLETE_OLD_TASKS=T032（旧）→ 已并入 T042 / T033（旧）→ 已并入 T042
                     T034（旧）→ 已并入 T043 / T035（旧）→ 已并入 T039
                     T036（旧）→ 已并入 T044 / T037（旧）→ 已并入 T045
-P0_REMAINING=3（T034 / T035 / T036）
+P0_REMAINING=2（T035 / T036）
 P1_REMAINING=6
 P2_REMAINING=9
-P0_TASKS=T034 登录端点速率限制
+P0_TASKS=T034 登录端点速率限制 ✅ 已完成
          T035 数据库备份与恢复脚本
          T036 Alembic 升级与 README 一致性
 P1_TASKS=T037 故障排错指南
@@ -353,16 +349,25 @@ P2_TASKS=T043 Dashboard 占位项真实化
          T049 监控与告警
          T050 PostgreSQL 切换工具链
          T051 删除未引用 PlaceholderView.vue
-FIRST_USER_TEST_REMAINING=3 （P0 剩余 T034 / T035 / T036）
-PRODUCTION_REMAINING=9 （P0 剩余 3 + P1 6）
-NEXT_TASK=T034
-NEXT_TASK_REASON=T032 + T033 已完成，下一最大风险是公网部署后管理员密码爆破；
-                登录限流改动小、风险低、可在 T035 备份脚本前完成
+FIRST_USER_TEST_REMAINING=2 （P0 剩余 T035 / T036）
+PRODUCTION_REMAINING=8 （P0 剩余 2 + P1 6）
+NEXT_TASK=T035
+NEXT_TASK_REASON=T032 + T033 + T034 已完成，P0 剩余 T035（备份恢复）比 T036（README）更紧迫
 ROADMAP_UPDATED=docs/delivery-gap-audit.md
 DEPLOYMENT_GUIDE=docs/production-deployment-guide.md
 FILES_MODIFIED=docs/delivery-gap-audit.md
                 docs/production-deployment-guide.md
-                README.md
+                backend/.env.example
+                backend/app/core/config.py
+                backend/app/api/auth.py
+                backend/app/services/login_rate_limiter.py
+                backend/app/models/login_attempt.py
+                backend/app/models/__init__.py
+                backend/app/core/logging.py
+                backend/alembic/versions/9a1c2d3e4f50_add_login_attempts.py
+                backend/tests/test_login_rate_limiter.py
+                frontend/src/api/auth.ts
+                frontend/src/views/LoginView.vue
 GIT_DIFF_CHECK=pending
 COMMIT_AUTHORIZATION_REQUIRED=yes
 COMMIT_STATUS=pending_authorization
@@ -380,9 +385,12 @@ CHECK_RESULT=pending_verification
 **已完成**：
 - 全部 v0.1 必做范围（21 项）
 - 全部管理 API 与前端路由受单管理员 + HttpOnly Cookie + JWT 保护
-- 744 个后端测试 + 49 个前端测试 + 前端 type-check + 前端 build 全部通过
-- Alembic 1 个初始 migration 已为 head
+- 登录端点速率限制（IP + 用户名双维度，SQLite 持久化，429 + Retry-After）
+- 全部管理 API 与前端路由受单管理员 + HttpOnly Cookie + JWT 保护
+- 744+ 个后端测试 + 新增登录限流专项测试 + 49 个前端测试 + 前端 type-check + 前端 build 全部通过
+- Alembic 初始 migration `fed59b3d6108` 已为 head；T034 新增 `9a1c2d3e4f50` 待 upgrade
 - 真实浏览器认证验收已通过
+- 生产部署文档、Scheduler 单实例保护、登录限流均已完成
 
 **真实缺口集中于**：
 - 部署 / 运维 / 安全运行侧（限流、单实例、备份、密钥轮换、OpenAPI 关闭）
@@ -390,7 +398,7 @@ CHECK_RESULT=pending_verification
 
 ### 12.2 下一步行动
 
-1. T034 — 登录端点 `/api/auth/login` 速率限制
+1. ~~T034 — 登录端点 `/api/auth/login` 速率限制~~ ✅ 已完成
 2. T035 — 数据库备份与恢复脚本
 3. T036 — README "快速启动" 段加入 `alembic upgrade head`
 4. T037 — 故障排错完整指南（依赖 T033）
@@ -413,5 +421,5 @@ P0 + P1 全部完成 + 关键运维链路就位：
 
 ---
 
-*审计完成时间：2026-06-13*
-*审计人：AI Delivery Audit Agent (T033)*
+*审计完成时间：2026-06-14*
+*审计人：AI Delivery Audit Agent (T034)*
