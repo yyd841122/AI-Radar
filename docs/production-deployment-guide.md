@@ -1,9 +1,9 @@
 # AI Hot Radar — 生产部署与运行指南
 
 > **任务编号**：T034
-> **基线 Commit**：`107c549 docs: add production deployment and operations guide`
+> **基线 Commit**：`c4c5a7d feat(auth): add login rate limiting`
 > **适用范围**：v0.1（单管理员 + 单服务器 MVP）
-> **本文档已实现**：登录限流（T034）；**不实现**：数据库备份脚本（T035）、OpenAPI 生产关闭（T042）、故障排错完整指南（T037）
+> **本文档已实现**：登录限流（T034）、数据库备份恢复（T035）；**不实现**：OpenAPI 生产关闭（T042）、故障排错完整指南（T037）
 
 ---
 
@@ -13,7 +13,7 @@
 2. **SQLite 仅适合 MVP**：当前默认使用 SQLite（`backend/data/ai_radar.db`），适合单管理员、低并发场景；不支持大规模并发写入。
 3. **多 worker 仅允许一个 Scheduler**：Uvicorn 可启动多 worker（CPU 核数），但**只有一个 worker 会持有 Scheduler 文件锁**；其余 worker 作为纯 API worker 运行。所有 worker 共享同一数据库文件，依赖 SQLite WAL。
 4. **当前不宣称为高可用 / 分布式方案**：本部署文档仅描述单服务器单数据库的最小生产形态。
-5. **本指南不包含**：备份脚本实现、登录限流实现、监控告警实现、TLS 证书签发（请使用 Let's Encrypt 或自签证书）。
+5. **本指南不包含**：登录限流实现（已包含，见 T034）、数据库备份恢复实现（已包含，见 §11）、监控告警实现、TLS 证书签发（请使用 Let's Encrypt 或自签证书）。
 6. **所有示例命令独立成行**：禁止使用 `&&` / `;` / `|` 串联。
 
 ---
@@ -1150,7 +1150,7 @@ sudo systemctl start ai-radar-backend
 
 ### 7.4 不在本文档范围
 
-- **数据库自动备份**（T035 实现 `backup.sh` / `restore.sh` + cron）；
+- 数据库备份与恢复 CLI（T035 已交付，详见 §11）；
 - **回滚到任意历史版本的脚本化**（当前仅手工 `git checkout`）；
 - **蓝绿部署 / 金丝雀发布**（v0.1 不支持）；
 - **多服务器回滚**（不支持多服务器）。
@@ -1548,7 +1548,8 @@ sudo journalctl --vacuum-size=200M
 
 - [ ] 单一 systemd 单元（`ai-radar-backend.service`），无重复 unit。
 - [ ] `pgrep -af uvicorn` 仅显示 `ai-radar` 用户的进程。
-- [ ] **未实现**自动备份（T035 任务范围）；运维需手工备份。
+- [ ] **自动备份**：已交付 CLI（`backup_databases` / `restore_databases`）；运维按 §11 配置 cron / systemd timer / 异机复制。
+- [ ] 至少保留 1 个异地副本（运维另行配置）。
 
 ### 9.8 安全响应头
 
@@ -1567,7 +1568,7 @@ sudo journalctl --vacuum-size=200M
 ### 9.10 不在首次上线要求
 
 - ~~登录限流（T034）~~ ✅ 已完成（应用层 SQLite 持久化 + 进程内 LRU）；
-- 数据库自动备份（T035）；
+- ~~数据库自动备份（T035）~~ ✅ 已完成（CLI + 校验 + 保留策略 + 恢复预检）；
 - 生产 OpenAPI 关闭（T042）；
 - 故障排错完整指南（T037）；
 - 密钥轮换流程（T038）；
@@ -1581,7 +1582,7 @@ sudo journalctl --vacuum-size=200M
 
 | 检查 | 结果 |
 |------|------|
-| 所有路径与变量来自真实代码 | ✅ `backend/app/core/config.py` / `auth.py` / `scheduler_lock.py` / `services/scheduler_service.py` / `app/main.py` / `.env.example` |
+| 所有路径与变量来自真实代码 | ✅ `backend/app/core/config.py` / `auth.py` / `scheduler_lock.py` / `services/scheduler_service.py` / `services/database_backup_service.py` / `app/main.py` / `.env.example` |
 | 命令可按顺序执行 | ✅ 每节逐条；不使用 `&&` / `;` |
 | 没有真实凭据 | ✅ 仅示例结构，`<placeholder>` 与生成命令 |
 | 没有声称多服务器 | ✅ §0 / §1.4 明示限制 |
@@ -1590,11 +1591,333 @@ sudo journalctl --vacuum-size=200M
 | 没有依赖 Windows 路径 | ✅ 全部 Ubuntu 路径 |
 | 没有依赖 Claude 计划文件 | ✅ 独立交付 |
 | 没有把未实现功能写成已完成 | ✅ §0 / 各任务明确标"不在本文档范围" |
-| 没有提前完成 T034/T035/T037 | ✅ §0 / §9.10 标"不在首次上线要求"；T034 已完成 |
-| systemd / Nginx 与项目真实命令一致 | ✅ `app/main.py: lifespan` / `uvicorn` / `alembic` / `python -m app.scripts.hash_password` |
+| 没有提前完成 T034/T035/T037 | ✅ T034 / T035 已完成；T037 / T042 / T049 标"不在首次上线要求" |
+| systemd / Nginx 与项目真实命令一致 | ✅ `app/main.py: lifespan` / `uvicorn` / `alembic` / `python -m app.scripts.hash_password` / `python -m app.scripts.backup_databases` / `python -m app.scripts.restore_databases` |
 
 ---
 
-*文档交付时间：2026-06-13（更新：2026-06-14 T034 限流完成）*
-*任务编号：T034*
-*基线 Commit：`107c549`*
+## 11. 数据库备份与恢复
+
+> **任务编号**：T035
+> **基线**：`c4c5a7d`（T034 完成）
+> **实现**：`backend/app/services/database_backup_service.py` + `app/scripts/backup_databases.py` + `app/scripts/restore_databases.py`
+> **测试**：`backend/tests/test_database_backup_service.py`（42 个用例）+ `backend/scripts/e2e_backup_restore_drill.py`（隔离演练）
+
+### 11.1 重要边界（先读）
+
+1. **不是分布式备份**：单服务器本地备份，不替代整机快照；不跨地域容灾。
+2. **不自动上传云端**：所有备份文件留在本机 `BACKUP_DIRECTORY`（默认 `./backups`）。**异机复制必须另行配置**（`rsync` / `restic` / `borg` / 云存储 SDK）。
+3. **生产环境必须先停服**：恢复是破坏性操作；`restore_databases.py` 拒绝未指定 `--yes` 的请求，并且**强烈要求先停止后端与 Scheduler**（§11.5）。
+4. **备份文件含全部业务数据**：订阅 / 数据源 / 热点 / 报告 / 通知规则 / 登录限流记录 / 登录凭据哈希。**视为敏感文件**：权限 `0640`，owner `ai-radar:ai-radar`，**不得**放置在 Web 根目录或公开链接中。
+5. **当前不宣称为"自动云备份"或"异机复制"**。公开上线前必须配套异机复制或云归档方案。
+6. **跨数据库非事务一致**：主业务库（`ai_radar.db`）与 Scheduler 库（`scheduler.db`）**各自**通过 SQLite `Connection.backup()` API 获取自身一致性快照；两次 `backup()` 调用之间存在极短时间差（毫秒级），**不提供跨数据库事务级一致性保证**。同一次备份目录与 manifest 仍视为单一原子操作。
+
+### 11.2 备份内容
+
+每次备份在 `BACKUP_DIRECTORY` 下创建一个独立目录：
+
+```text
+backups/
+  20260614T103000Z_<short-id>/
+    ai_radar.db          # 业务数据库（WAL 模式在线一致性快照）
+    scheduler.db         # APScheduler JobStore（独立 SQLite）
+    manifest.json        # 备份元数据：版本 / 时间 / Git commit / Alembic revision
+    checksums.sha256     # 各 db 文件的 SHA-256
+```
+
+**绝对不记录**（manifest 白名单）：
+
+- JWT Secret / 管理员密码 / 密码哈希
+- API Key / Cookie / 完整 .env
+- 通知凭据（飞书 Webhook Secret、SMTP 密码）
+
+### 11.3 日常备份
+
+#### 11.3.1 手工备份
+
+```bash
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python -m app.scripts.backup_databases
+```
+
+预期输出：
+
+```text
+2026-06-14 ... INFO ... Backup created: /opt/ai-radar/backend/backups/20260614T103000Z_xxxxxx
+BACKUP_OK /opt/ai-radar/backend/backups/20260614T103000Z_xxxxxx
+```
+
+#### 11.3.2 列出已存在备份
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python -m app.scripts.backup_databases list
+```
+
+#### 11.3.3 校验备份
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python -m app.scripts.backup_databases verify /opt/ai-radar/backend/backups/20260614T103000Z_xxxxxx
+```
+
+预期：`VERIFY_OK dir=... files=2 revision=9a1c2d3e4f50`。
+
+#### 11.3.4 定时备份（systemd timer 示例，**不要自动安装**）
+
+> 以下是参考配置；运维按需启用。**不**作为默认 systemd 单元的一部分。
+
+`/etc/systemd/system/ai-radar-backup.timer`：
+
+```ini
+[Unit]
+Description=AI Hot Radar - Database backup timer
+
+[Timer]
+# 每天凌晨 3:17 触发；避免 :00 / :30 整点高峰
+OnCalendar=*-*-* 03:17:00
+Persistent=true
+Unit=ai-radar-backup.service
+
+[Install]
+WantedBy=timers.target
+```
+
+`/etc/systemd/system/ai-radar-backup.service`：
+
+```ini
+[Unit]
+Description=AI Hot Radar - Database backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ai-radar
+Group=ai-radar
+WorkingDirectory=/opt/ai-radar/backend
+EnvironmentFile=/opt/ai-radar/backend/.env
+ExecStart=/opt/ai-radar/backend/.venv/bin/python -m app.scripts.backup_databases
+Nice=10
+```
+
+启用（**仅运维决定后**）：
+
+```bash
+sudo systemctl daemon-reload
+```
+
+```bash
+sudo systemctl enable --now ai-radar-backup.timer
+```
+
+```bash
+sudo systemctl list-timers ai-radar-backup.timer
+```
+
+#### 11.3.5 保留策略
+
+`.env`（或 `environment.d`）配置：
+
+```bash
+BACKUP_DIRECTORY=./backups
+BACKUP_RETENTION_DAYS=14
+BACKUP_RETENTION_COUNT=30
+BACKUP_INCLUDE_SCHEDULER_DB=true
+BACKUP_VERIFY_AFTER_CREATE=true
+```
+
+按上述规则清理（dry-run 预览）：
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python -m app.scripts.backup_databases clean --dry-run
+```
+
+实际清理：
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python -m app.scripts.backup_databases clean --yes
+```
+
+清理规则：
+
+- 至少保留**最近一个**通过校验的合法备份；
+- 超过 `BACKUP_RETENTION_DAYS` 天的备份被删除（按时间）；
+- 超过 `BACKUP_RETENTION_COUNT` 数量的备份被删除（按数量，时间最早的最先被删）；
+- 非本工具格式的目录 / 符号链接 / 损坏 manifest 的目录**绝不**被自动删除；
+- 清理失败不会让新备份失败。
+
+#### 11.3.6 异机复制建议（运维另行配置）
+
+> 本节**不**由 T035 自动化。
+
+```bash
+# 每天凌晨 5:00 用 rsync 把当天最新备份推到异机 / 对象存储
+rsync -a --delete /opt/ai-radar/backend/backups/ backup@backup-host:/srv/ai-radar-backups/$(date +%Y%m%d)/
+```
+
+可考虑：
+
+- `restic` / `borgbackup`：去重 + 加密 + 保留策略；
+- AWS S3 / Aliyun OSS：boto3 / oss2 SDK + 服务端加密；
+- 离线介质：周轮换加密 U 盘 / 移动硬盘。
+
+### 11.4 备份安全要求
+
+| 项 | 要求 |
+|------|------|
+| 权限 | `0640` / 目录 `0750`，owner `ai-radar:ai-radar` |
+| 不进 Web 根 | `BACKUP_DIRECTORY` 不得在 `frontend/dist` 或 Nginx root |
+| 不进 Git | `.gitignore` 已包含 `backups/`、`*.backup`、`*.pre-restore-*` |
+| 不进聊天 / 工单 / 公开链接 | 含全部业务数据，**视为敏感** |
+| 加密 | 推荐 `gpg` / `age` 加密后再异机复制 / 上云 |
+
+### 11.5 恢复流程（破坏性操作）
+
+**生产环境必须按顺序执行**。
+
+#### 11.5.1 步骤总览
+
+1. 通知用户即将停服；
+2. 停止后端（systemd）；
+3. 确认 Scheduler 已停；
+4. 校验备份；
+5. 执行恢复；
+6. 验证 Alembic / 数据；
+7. 启动后端；
+8. Smoke test。
+
+#### 11.5.2 详细命令
+
+```bash
+# 1) 停止后端
+sudo systemctl stop ai-radar-backend
+```
+
+```bash
+# 2) 确认 Scheduler 已停
+sudo journalctl -u ai-radar-backend -n 50 | grep -i "Scheduler lock\|Scheduler shutdown"
+```
+
+```bash
+pgrep -af uvicorn
+```
+
+> 预期：无输出。
+
+```bash
+# 3) 校验备份
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python -m app.scripts.backup_databases verify /opt/ai-radar/backend/backups/20260614T103000Z_xxxxxx
+```
+
+```bash
+# 4) 执行恢复
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python -m app.scripts.restore_databases /opt/ai-radar/backend/backups/20260614T103000Z_xxxxxx --yes
+```
+
+> 工具自动：
+> - 校验 manifest / checksum / integrity_check / schema；
+> - 拒绝危险目标路径（前端 / 系统目录等）；
+> - 恢复前在目标同目录保存 `.pre-restore-<timestamp>` rollback 副本；
+> - 清理目标旁的 WAL/SHM；
+> - 先恢复主库，成功后再恢复 Scheduler。
+
+```bash
+# 5) 验证 Alembic
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic current
+```
+
+> 预期：`9a1c2d3e4f50 (head)`。
+
+```bash
+# 6) 启动后端
+sudo systemctl start ai-radar-backend
+```
+
+```bash
+# 7) Smoke test
+curl -s http://127.0.0.1:8000/api/health
+```
+
+```bash
+# 8) 登录验证
+curl -i -X POST http://127.0.0.1:8000/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"<ADMIN_USERNAME>","password":"<plain-password>"}' \
+  -c /tmp/cookies.txt
+```
+
+```bash
+curl -s -b /tmp/cookies.txt http://127.0.0.1:8000/api/subscriptions
+```
+
+```bash
+curl -s -b /tmp/cookies.txt http://127.0.0.1:8000/api/scheduler/status
+```
+
+```bash
+sudo journalctl -u ai-radar-backend -n 50
+```
+
+#### 11.5.3 错误回滚
+
+恢复过程中任何步骤失败：
+
+1. **不要**再次执行 `restore_databases`；
+2. 工具已自动在目标旁留下 `*.pre-restore-<UTC时间戳>` 文件，可手工恢复：
+   ```bash
+   cd /opt/ai-radar/backend/data
+   ```
+
+   ```bash
+   ls ai_radar.db.pre-restore-*
+   ```
+
+   ```bash
+   sudo -u ai-radar cp ai_radar.db.pre-restore-<timestamp> ai_radar.db
+   ```
+
+   ```bash
+   sudo -u ai-radar cp scheduler.db.pre-restore-<timestamp> scheduler.db
+   ```
+3. 重新 `systemctl start ai-radar-backend`，按 §7.1 验证；
+4. 如有 Alembic 异常，再次执行 `alembic upgrade head`；
+5. 仍有问题则**停止服务**，回滚代码到 T035 之前 + 使用本工具**回滚到更早的备份**。
+
+### 11.6 隔离端到端演练（CI / 验收）
+
+```bash
+cd /opt/ai-radar/backend
+```
+
+```bash
+sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python scripts/e2e_backup_restore_drill.py
+```
+
+预期最后两行：
+
+```text
+[...] E2E drill SUCCESS
+  cleaned: /tmp/ai_radar_e2e_drill_*
+```
+
+演练**绝不触碰**真实 `backend/data/`，全程在 `tempfile.mkdtemp` 隔离目录。
+
+### 11.7 不在 T035 范围
+
+- 自动云备份 / 异机复制（运维按 §11.3.6 另行配置）；
+- PostgreSQL 切换与对应备份工具（T050）；
+- 备份文件加密（运维按 §11.4 用 `gpg` / `age` 等）；
+- 备份文件监控告警（T049）；
+- Web 管理页面（v0.1 锁定：CLI only）；
+- 自动跨服务器备份（不支持多服务器）；
+- 跨数据库事务级一致性（仅在切换到 PostgreSQL 后由 DB 引擎提供）。
+
+---
+
+*文档交付时间：2026-06-13（更新：2026-06-14 T034 限流完成；2026-06-14 T035 备份恢复完成）*
+*任务编号：T035*

@@ -26,9 +26,9 @@ T026（2026-06-12，基线 `ac9e898`）识别了 13 项缺口并分为 P0/P1/P2�
 | T029 | 前端数据源管理 | ✅ 已完成 | `SourcesView.vue` + `SourceFormDrawer.vue` + `sources` store |
 | T030 | API 鉴权 | ✅ 已完成 | 单管理员 + HttpOnly Cookie + JWT，受保护路由全量覆盖 |
 | 旧路线 T031 | 生产 CORS | ✅ 已完成 | `FRONTEND_ORIGIN` 已支持逗号分隔多 origin |
-| T032 | 生产构建文档 | ✅ 已完成 | README 有本地启动 + 生产部署入口；`docs/production-deployment-guide.md` 含构建 / 部署 / systemd / Nginx / HTTPS |
-| T033 | 部署方案文档 | ✅ 已完成 | `docs/production-deployment-guide.md` 已交付，含 systemd 单元、Nginx + Certbot、HTTPS 强制、Cookie Secure、Scheduler 单实例、21 个排错场景、上线前 9 大类检查清单 |
-| T034 | 数据库备份恢复 | ❌ 仍缺失 | 无备份脚本与恢复流程（T035 任务） |
+| T032 | 生产构建文档 | ✅ 已完成 | README 有本地启动 + 生产部署入口；`docs/production-deployment-guide.md` 含构建 / 部署 / systemd / Nginx / HTTPS / 备份恢复 |
+| T033 | 部署方案文档 | ✅ 已完成 | `docs/production-deployment-guide.md` 已交付，含 systemd 单元、Nginx + Certbot、HTTPS 强制、Cookie Secure、Scheduler 单实例、21 个排错场景、备份恢复 §11、上线前 9 大类检查清单 |
+| T034 | 数据库备份恢复 | ✅ 已完成 | `app/services/database_backup_service.py` + `app/scripts/backup_databases.py` + `app/scripts/restore_databases.py`；在线一致性备份 / manifest / SHA-256 / integrity_check / 保留策略 / 原子恢复 / 42 个测试用例 + 隔离端到端演练 |
 | T035 | 前端通知历史 | ❌ 仍缺失 | 后端 `/api/notifications` 已存在；前端无对应页面 |
 | T036 | 日志排查指南 | ❌ 仍缺失 | 无运维排错文档 |
 | T037 | 搜索策略前端 | ❌ 仍缺失 | 后端 `/api/search-strategies` 已存在；前端无独立页面 |
@@ -413,7 +413,7 @@ P0 全部完成 + 1~3 名可信用户通过 HTTPS + 反向代理访问，验证�
 ### 12.4 最低"生产可用"完成标准
 
 P0 + P1 全部完成 + 关键运维链路就位：
-- 备份与恢复
+- ~~备份与恢复~~ ✅ T035 已交付
 - 故障排错文档
 - 密钥轮换文档
 - 通知与扫描的投递 / 运行历史可在 UI 中查看
@@ -421,5 +421,33 @@ P0 + P1 全部完成 + 关键运维链路就位：
 
 ---
 
-*审计完成时间：2026-06-14*
+## 13. T035 增量说明（2026-06-14）
+
+> **任务**：T035 数据库备份与恢复
+> **基线**：`c4c5a7d`（T034 完成后的 clean baseline）
+> **实施**：
+> - `backend/app/services/database_backup_service.py`（核心 service）
+> - `backend/app/scripts/backup_databases.py`（CLI: create / list / verify / clean）
+> - `backend/app/scripts/restore_databases.py`（CLI: 破坏性恢复，需 --yes）
+> - `backend/scripts/e2e_backup_restore_drill.py`（隔离端到端演练）
+> - `backend/tests/test_database_backup_service.py`（42 个测试用例）
+> - `backend/tests/_backup_fixtures.py`（隔离 fixtures）
+> - `backend/app/core/config.py` 新增 `BACKUP_DIRECTORY` / `BACKUP_RETENTION_DAYS` / `BACKUP_RETENTION_COUNT` / `BACKUP_INCLUDE_SCHEDULER_DB` / `BACKUP_VERIFY_AFTER_CREATE` / `SCHEDULER_DB_PATH`
+> - `.gitignore` 增加 `backups/` / `*.backup` / `*.pre-restore-*` / `*.restore.tmp`
+> - `docs/production-deployment-guide.md` 增加 §11 数据库备份与恢复
+> - `backend/.env.example` 增加备份配置段
+
+**关键设计**：
+- 在线一致性备份：`sqlite3.Connection.backup()` 处理 WAL，无需停服；
+- 备份目录格式：`<UTC时间戳>_<short-id>/` 包含 `manifest.json` + `checksums.sha256` + `ai_radar.db` + `scheduler.db`；
+- 恢复前安全预检：manifest / checksum / integrity_check / schema / 危险路径 / rollback 副本；
+- 原子恢复：tmp 文件 → 验证 → `os.replace`；
+- 保留策略：天数 + 数量 + 至少保留最近 1 个合法备份；
+- **不**宣称为分布式 / 云备份 / 异机复制 —— 全部由运维另行配置（rsync / restic / borg / S3）。
+
+**测试**：42 个测试用例覆盖备份 / 校验 / 恢复 / 保留策略 / CLI 全部场景；端到端演练脚本通过。
+
+---
+
+*审计完成时间：2026-06-14（T035 更新：2026-06-14）*
 *审计人：AI Delivery Audit Agent (T034)*

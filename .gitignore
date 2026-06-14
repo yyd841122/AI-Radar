@@ -31,6 +31,13 @@ vite.config.d.ts
 *.db-wal
 *.db-shm
 
+# 数据库备份产物（T035 工具生成的本地备份）
+backups/
+*.backup
+*.pre-restore-*
+*.restore.tmp
+.manifest.json.tmp
+
 # 调度器单实例锁文件
 *.lock
 

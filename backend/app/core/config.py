@@ -108,6 +108,21 @@ class Settings(BaseSettings):
     # 才允许读取 X-Forwarded-For / X-Real-IP 头。生产应填 Nginx 反代 127.0.0.1。
     AUTH_TRUSTED_PROXY_IPS: str = ""
 
+    # === 数据库备份与恢复（v0.1） ===
+    # 备份根目录（相对路径基于 backend/ 解析）。不得位于前端静态目录或 Web 根。
+    BACKUP_DIRECTORY: str = "./backups"
+    # 备份保留天数。0 表示仅按数量保留。
+    BACKUP_RETENTION_DAYS: int = 14
+    # 备份保留最大数量。最少 1。
+    BACKUP_RETENTION_COUNT: int = 30
+    # 是否同时备份 Scheduler 数据库。
+    BACKUP_INCLUDE_SCHEDULER_DB: bool = True
+    # 备份创建后是否立即执行 schema / integrity 校验（推荐 True）。
+    BACKUP_VERIFY_AFTER_CREATE: bool = True
+    # Scheduler 数据库路径（相对路径基于 backend/ 解析）。
+    # 留空时使用 services/scheduler_service.py 内置默认。
+    SCHEDULER_DB_PATH: str = ""
+
 
 _settings: Settings | None = None
 
