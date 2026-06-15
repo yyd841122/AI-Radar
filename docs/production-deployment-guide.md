@@ -1,20 +1,21 @@
 # AI Hot Radar — 生产部署与运行指南
 
-> **任务编号**：T034
-> **基线 Commit**：`c4c5a7d feat(auth): add login rate limiting`
+> **任务编号**：T036
+> **基线 Commit**：`b0fc60f feat(ops): add database backup and restore tools`（T035 备份恢复后）
 > **适用范围**：v0.1（单管理员 + 单服务器 MVP）
-> **本文档已实现**：登录限流（T034）、数据库备份恢复（T035）；**不实现**：OpenAPI 生产关闭（T042）、故障排错完整指南（T037）
+> **本文档已实现**：登录限流（T034）、数据库备份恢复（T035）、Alembic / 安装一致性（T036）；**不实现**：OpenAPI 生产关闭（T042）、故障排错完整指南（T037）
 
 ---
 
 ## 0. 重要边界（先读）
 
-1. **单服务器部署**：当前 Scheduler 单实例保护基于本地文件锁（`SCHEDULER_LOCK_PATH`），**仅在同一台机器的同一文件系统**下有效。**不支持多服务器 / NFS / 容器集群多副本**。
-2. **SQLite 仅适合 MVP**：当前默认使用 SQLite（`backend/data/ai_radar.db`），适合单管理员、低并发场景；不支持大规模并发写入。
-3. **多 worker 仅允许一个 Scheduler**：Uvicorn 可启动多 worker（CPU 核数），但**只有一个 worker 会持有 Scheduler 文件锁**；其余 worker 作为纯 API worker 运行。所有 worker 共享同一数据库文件，依赖 SQLite WAL。
-4. **当前不宣称为高可用 / 分布式方案**：本部署文档仅描述单服务器单数据库的最小生产形态。
-5. **本指南不包含**：登录限流实现（已包含，见 T034）、数据库备份恢复实现（已包含，见 §11）、监控告警实现、TLS 证书签发（请使用 Let's Encrypt 或自签证书）。
-6. **所有示例命令独立成行**：禁止使用 `&&` / `;` / `|` 串联。
+1. **首次部署必须先 `alembic upgrade head`**：主业务库（`backend/data/ai_radar.db`）的全部 schema 由 Alembic 管理；当前 head `9a1c2d3e4f50`。`app/main.py` lifespan **不**调用 `create_all` 静默建表，**不**自动跑 migration；运维必须在 §4.7 显式执行 `alembic upgrade head`，否则首启会因缺表失败。Scheduler JobStore（`backend/data/scheduler.db`）由 APScheduler 自建（`apscheduler_jobs` 表），**不**走 Alembic，**不要**为其写 migration。
+2. **单服务器部署**：当前 Scheduler 单实例保护基于本地文件锁（`SCHEDULER_LOCK_PATH`），**仅在同一台机器的同一文件系统**下有效。**不支持多服务器 / NFS / 容器集群多副本**。
+3. **SQLite 仅适合 MVP**：当前默认使用 SQLite（`backend/data/ai_radar.db`），适合单管理员、低并发场景；不支持大规模并发写入。
+4. **多 worker 仅允许一个 Scheduler**：Uvicorn 可启动多 worker（CPU 核数），但**只有一个 worker 会持有 Scheduler 文件锁**；其余 worker 作为纯 API worker 运行。所有 worker 共享同一数据库文件，依赖 SQLite WAL。
+5. **当前不宣称为高可用 / 分布式方案**：本部署文档仅描述单服务器单数据库的最小生产形态。
+6. **本指南不包含**：登录限流实现（已包含，见 T034）、数据库备份恢复实现（已包含，见 §11）、Alembic / 安装一致性（已包含，见 T036）、监控告警实现、TLS 证书签发（请使用 Let's Encrypt 或自签证书）。
+7. **所有示例命令独立成行**：禁止使用 `&&` / `;` / `|` 串联。
 
 ---
 
@@ -409,8 +410,8 @@ sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic current
 sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic upgrade head
 ```
 
-> 预期看到 `Running upgrade  -> fed59b3d6108, initial schema v0.1`（或更新版本号）。
-> 验证：`alembic current` 应显示 `fed59b3d6108 (head)`。
+> 预期看到 `Running upgrade  -> fed59b3d6108, initial schema v0.1` 以及 `Running upgrade fed59b3d6108 -> 9a1c2d3e4f50, add login_attempts table for rate limiting`（或更新版本号）。
+> 验证：`alembic current` 应显示 `9a1c2d3e4f50 (head)`。
 
 ### 4.8 构建前端
 
@@ -969,7 +970,7 @@ sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic upgrade head
 sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/alembic current
 ```
 
-> 若新版本无新 migration，`alembic current` 仍显示 `fed59b3d6108 (head)`，属正常。
+> 若新版本无新 migration，`alembic current` 仍显示 `9a1c2d3e4f50 (head)`，属正常。
 
 ```bash
 # 6. 重新构建前端
@@ -1344,7 +1345,7 @@ sudo systemctl restart ai-radar-backend
 ### 8.11 Alembic head 不一致
 
 - **现象**：`alembic current` 与 `alembic heads` 输出不同。
-- **原因**：多分支 migration；当前项目只有 `fed59b3d6108`，不应出现。
+- **原因**：多分支 migration；当前项目 head 为 `9a1c2d3e4f50`（基线 `fed59b3d6108`），不应出现多 head。
 - **修复**：
 
 ```bash
@@ -1591,7 +1592,7 @@ sudo journalctl --vacuum-size=200M
 | 没有依赖 Windows 路径 | ✅ 全部 Ubuntu 路径 |
 | 没有依赖 Claude 计划文件 | ✅ 独立交付 |
 | 没有把未实现功能写成已完成 | ✅ §0 / 各任务明确标"不在本文档范围" |
-| 没有提前完成 T034/T035/T037 | ✅ T034 / T035 已完成；T037 / T042 / T049 标"不在首次上线要求" |
+| 没有提前完成 T034/T035/T037 | ✅ T034 / T035 / T036 已完成；T037 / T042 / T049 标"不在首次上线要求" |
 | systemd / Nginx 与项目真实命令一致 | ✅ `app/main.py: lifespan` / `uvicorn` / `alembic` / `python -m app.scripts.hash_password` / `python -m app.scripts.backup_databases` / `python -m app.scripts.restore_databases` |
 
 ---
@@ -1599,7 +1600,7 @@ sudo journalctl --vacuum-size=200M
 ## 11. 数据库备份与恢复
 
 > **任务编号**：T035
-> **基线**：`c4c5a7d`（T034 完成）
+> **基线**：`b0fc60f`（T035 备份恢复 + T036 Alembic/安装一致性完成）
 > **实现**：`backend/app/services/database_backup_service.py` + `app/scripts/backup_databases.py` + `app/scripts/restore_databases.py`
 > **测试**：`backend/tests/test_database_backup_service.py`（42 个用例）+ `backend/scripts/e2e_backup_restore_drill.py`（隔离演练）
 
@@ -1919,5 +1920,5 @@ sudo -u ai-radar /opt/ai-radar/backend/.venv/bin/python scripts/e2e_backup_resto
 
 ---
 
-*文档交付时间：2026-06-13（更新：2026-06-14 T034 限流完成；2026-06-14 T035 备份恢复完成）*
-*任务编号：T035*
+*文档交付时间：2026-06-13（更新：2026-06-14 T034 限流完成；2026-06-14 T035 备份恢复完成；2026-06-15 T036 Alembic/安装一致性完成）*
+*任务编号：T036*

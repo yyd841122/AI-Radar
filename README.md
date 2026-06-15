@@ -60,6 +60,26 @@ cp .env.example .env
 > 编辑 `backend/.env` 填写必要配置。MVP 骨架阶段不依赖外部 API Key 即可启动。
 
 ```bash
+# 首次安装：执行 Alembic Migration 建表（当前 head：9a1c2d3e4f50）
+alembic current
+```
+
+```bash
+alembic upgrade head
+```
+
+> 验证：`alembic current` 应显示 `9a1c2d3e4f50 (head)`。
+> 数据库与 Scheduler DB 的边界：
+> - 主业务库（`data/ai_radar.db`）由 Alembic 管理；
+> - Scheduler JobStore（`data/scheduler.db`）由 APScheduler 自建，**不**走 Alembic；
+> - 首次安装不需要手工 `create_all`；`main.py` lifespan 不会自动建表。
+
+```bash
+# 可选：生成管理员密码 bcrypt 哈希（写入 .env 的 ADMIN_PASSWORD_HASH=）
+python -m app.scripts.hash_password
+```
+
+```bash
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
@@ -246,27 +266,42 @@ system_settings       ← 系统配置（含加密存储）
 以下命令均在 `backend/` 目录下执行：
 
 ```bash
-# 查看 Migration 当前版本
+# 查看 Migration 当前版本（当前 head：9a1c2d3e4f50）
 alembic current
+```
 
+```bash
 # 执行 Migration upgrade
 alembic upgrade head
+```
 
+```bash
 # 执行 Migration downgrade（回退到 base）
 alembic downgrade base
+```
 
+```bash
 # 创建新的 Migration（修改 ORM 模型后）
 alembic revision --autogenerate -m "描述"
+```
 
+```bash
 # 数据库测试
 pytest tests/test_database.py -v
+```
 
+```bash
 # 全部测试
 pytest tests/ -v
 ```
 
 ### 数据库注意事项
 
+- **当前 Alembic head**：`9a1c2d3e4f50`（T034 登录限流 + T035 备份恢复后）；首个 head 为 `fed59b3d6108`（v0.1 初始 schema）。
+- **主业务库由 Alembic 管理**：`data/ai_radar.db` 的全部 schema 变更走 `alembic upgrade head`；`main.py` lifespan **不**调用 `create_all` 静默建表。
+- **Scheduler JobStore 由 APScheduler 自管**：`data/scheduler.db` 包含 `apscheduler_jobs` 表，由 `SQLAlchemyJobStore` 在首次 `scheduler.start()` 时创建；**不**走 Alembic，**不要**给它写 migration。
+- **首次安装流程**：克隆 → venv → `pip install -e ".[dev]"` → `cp .env.example .env` → `alembic upgrade head` → `uvicorn ...`。
+- **downgrade 风险**：`alembic downgrade` 会丢弃 T034 引入的 `login_attempts` 表（含限流计数），生产环境**必须**先备份再操作；建议仅在 CI / 测试环境演练。
 - **SQLite WAL 模式**：通过引擎 connect 事件自动设置，所有连接生效
 - **foreign_keys=ON**：通过 PRAGMA 在每个连接上启用，SQLite 默认关闭
 - **禁止启动时自动 Migration**：`main.py` lifespan 不执行 `create_all()`，Migration 由 Alembic CLI 管理
